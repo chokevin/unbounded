@@ -987,6 +987,8 @@ func (r *AdmissionReconciler) admitNode(ctx context.Context, node *corev1.Node, 
 		return err
 	}
 
+	logCertificationRunProgress(ctx, run, "admitted")
+
 	if r.Recorder != nil {
 		executableCount := len(run.Spec.Checks)
 		if run.Spec.ResolvedPlan != nil {
@@ -2667,8 +2669,16 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 
 			run.Status.Checks = checkStatuses
 
-			return ctrl.Result{}, r.Status().Patch(ctx, &run, client.MergeFrom(before))
+			if err := r.Status().Patch(ctx, &run, client.MergeFrom(before)); err != nil {
+				return ctrl.Result{}, err
+			}
+
+			logCertificationRunProgress(ctx, &run, "running")
+
+			return ctrl.Result{}, nil
 		}
+
+		logCertificationRunProgress(ctx, &run, "running")
 
 		return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
 	case "Succeeded":
@@ -2984,6 +2994,8 @@ func (r *RunReconciler) finishInvalidExecutionPlan(
 		return ctrl.Result{}, err
 	}
 
+	logCertificationRunProgress(ctx, run, "completed")
+
 	return ctrl.Result{RequeueAfter: time.Millisecond}, nil
 }
 
@@ -3005,6 +3017,8 @@ func (r *RunReconciler) recordWorkflowStarted(
 	if err := r.Status().Patch(ctx, run, client.MergeFrom(before)); err != nil {
 		return ctrl.Result{}, fmt.Errorf("record Workflow identity: %w", err)
 	}
+
+	logCertificationRunProgress(ctx, run, "workflow-started")
 
 	if r.Recorder != nil {
 		r.Recorder.Eventf(run, nil, corev1.EventTypeNormal, "WorkflowStarted", "StartWorkflow",
@@ -3412,6 +3426,8 @@ func (r *RunReconciler) finishGrouped(
 		return ctrl.Result{}, err
 	}
 
+	logCertificationRunProgress(ctx, run, "completed")
+
 	return ctrl.Result{RequeueAfter: time.Millisecond}, nil
 }
 
@@ -3480,6 +3496,8 @@ func (r *RunReconciler) finishResolved(
 	if err := projectTerminal(ctx, r.Client, run, finishedAt.Time); err != nil {
 		return ctrl.Result{}, err
 	}
+
+	logCertificationRunProgress(ctx, run, "completed")
 
 	return ctrl.Result{RequeueAfter: time.Millisecond}, nil
 }
@@ -4086,6 +4104,8 @@ func (r *RunReconciler) resumeGroupedEvidence(
 		return ctrl.Result{}, true, err
 	}
 
+	logCertificationRunProgress(ctx, run, "recovered")
+
 	return ctrl.Result{RequeueAfter: time.Millisecond}, true, nil
 }
 
@@ -4248,6 +4268,127 @@ func initialRunStatuses(run *signalv1.CertificationRun) []signalv1.CheckStatus {
 	}
 
 	return statuses
+}
+
+type certificationRunProgress struct {
+	nodes        []string
+	running      []string
+	next         []string
+	total        int
+	pending      int
+	succeeded    int
+	failed       int
+	inconclusive int
+	skipped      int
+}
+
+func certificationProgress(run *signalv1.CertificationRun) certificationRunProgress {
+	statuses := run.Status.Checks
+	if len(statuses) == 0 {
+		statuses = initialRunStatuses(run)
+	}
+
+	progress := certificationRunProgress{
+		nodes: make([]string, 0, len(run.Spec.Participants)),
+		total: len(statuses),
+	}
+
+	seenNodes := make(map[string]struct{}, len(run.Spec.Participants))
+	for index := range run.Spec.Participants {
+		nodeName := run.Spec.Participants[index].NodeName
+		if _, exists := seenNodes[nodeName]; exists {
+			continue
+		}
+
+		seenNodes[nodeName] = struct{}{}
+		progress.nodes = append(progress.nodes, nodeName)
+	}
+
+	sort.Strings(progress.nodes)
+
+	for index := range statuses {
+		status := statuses[index]
+		label := certificationProgressLabel(run, status, index)
+
+		switch status.Phase {
+		case signalv1.CheckPhasePending:
+			progress.pending++
+			if len(progress.next) < 4 {
+				progress.next = append(progress.next, label)
+			}
+		case signalv1.CheckPhaseRunning:
+			progress.running = append(progress.running, label)
+		case signalv1.CheckPhaseSucceeded:
+			progress.succeeded++
+		case signalv1.CheckPhaseFailed:
+			progress.failed++
+		case signalv1.CheckPhaseInconclusive:
+			progress.inconclusive++
+		case signalv1.CheckPhaseSkipped:
+			progress.skipped++
+		}
+	}
+
+	return progress
+}
+
+func certificationProgressLabel(
+	run *signalv1.CertificationRun,
+	status signalv1.CheckStatus,
+	index int,
+) string {
+	if status.PlanPhase != "" && status.Stage != "" {
+		return status.PlanPhase + "/" + status.Stage
+	}
+
+	if status.ID != "" {
+		return string(status.ID)
+	}
+
+	if index < len(run.Spec.Checks) && run.Spec.Checks[index].ID != "" {
+		return string(run.Spec.Checks[index].ID)
+	}
+
+	return fmt.Sprintf("execution-%d", index+1)
+}
+
+func logCertificationRunProgress(
+	ctx context.Context,
+	run *signalv1.CertificationRun,
+	state string,
+) {
+	progress := certificationProgress(run)
+
+	runPhase := run.Status.Phase
+	if runPhase == "" {
+		runPhase = signalv1.RunPhasePending
+	}
+
+	workflowPhase := run.Status.Workflow.Phase
+	if workflowPhase == "" {
+		workflowPhase = "NotStarted"
+	}
+
+	log.FromContext(ctx).Info(
+		"certification run progress",
+		"run", run.Name,
+		"profile", run.Spec.Profile.Name,
+		"state", state,
+		"runPhase", runPhase,
+		"workflow", run.Status.Workflow.Name,
+		"workflowPhase", workflowPhase,
+		"participantCount", len(run.Spec.Participants),
+		"nodes", progress.nodes,
+		"executionsTotal", progress.total,
+		"executionsPending", progress.pending,
+		"executionsRunning", len(progress.running),
+		"runningExecutions", progress.running,
+		"executionsSucceeded", progress.succeeded,
+		"executionsFailed", progress.failed,
+		"executionsInconclusive", progress.inconclusive,
+		"executionsSkipped", progress.skipped,
+		"nextExecutions", progress.next,
+	)
 }
 
 func runningRunStatuses(
@@ -6192,6 +6333,8 @@ func (r *RunReconciler) cancel(ctx context.Context, run *signalv1.CertificationR
 		return ctrl.Result{}, err
 	}
 
+	logCertificationRunProgress(ctx, run, "canceled")
+
 	return ctrl.Result{RequeueAfter: time.Millisecond}, nil
 }
 
@@ -6325,6 +6468,8 @@ func (r *RunReconciler) cleanup(ctx context.Context, run *signalv1.Certification
 	if err := r.Patch(ctx, run, client.MergeFrom(before)); err != nil {
 		return ctrl.Result{}, err
 	}
+
+	logCertificationRunProgress(ctx, run, "released")
 
 	if r.Recorder != nil {
 		r.Recorder.Eventf(run, nil, corev1.EventTypeNormal, "CertificationCleaned", "CleanCertification",

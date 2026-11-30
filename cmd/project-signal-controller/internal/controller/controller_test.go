@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -1728,6 +1729,62 @@ func resolvedWorkflowTestRun() *signalv1.CertificationRun {
 				},
 			},
 		},
+	}
+}
+
+func TestCertificationProgressSummarizesResolvedRun(t *testing.T) {
+	t.Parallel()
+
+	run := resolvedWorkflowTestRun()
+	run.Spec.Profile.Name = "provider-24h"
+	run.Spec.Participants = []signalv1.Participant{
+		{NodeName: "node-b", NodeUID: "node-b-uid"},
+		{NodeName: "node-a", NodeUID: "node-a-uid"},
+		{NodeName: "node-b", NodeUID: "node-b-uid"},
+	}
+	run.Status.Checks = initialRunStatuses(run)
+	run.Status.Checks[0].Phase = signalv1.CheckPhaseRunning
+	run.Status.Checks[1].Phase = signalv1.CheckPhaseSucceeded
+
+	progress := certificationProgress(run)
+	if !reflect.DeepEqual(progress.nodes, []string{"node-a", "node-b"}) {
+		t.Fatalf("nodes = %#v, want sorted unique nodes", progress.nodes)
+	}
+
+	if progress.total != 3 ||
+		progress.pending != 1 ||
+		progress.succeeded != 1 ||
+		progress.failed != 0 ||
+		progress.inconclusive != 0 ||
+		progress.skipped != 0 {
+		t.Fatalf("progress counts = %#v", progress)
+	}
+
+	if !reflect.DeepEqual(progress.running, []string{"startup/prepare"}) {
+		t.Fatalf("running executions = %#v", progress.running)
+	}
+
+	if !reflect.DeepEqual(progress.next, []string{"validation/validate"}) {
+		t.Fatalf("next executions = %#v", progress.next)
+	}
+}
+
+func TestCertificationProgressUsesLegacyCheckIDs(t *testing.T) {
+	t.Parallel()
+
+	run := certificationRun(2)
+	run.Spec.Checks[0].ID = "check-1"
+	run.Spec.Checks[1].ID = "check-2"
+	run.Status.Checks = initialRunStatuses(run)
+	run.Status.Checks[0].Phase = signalv1.CheckPhaseRunning
+
+	progress := certificationProgress(run)
+	if !reflect.DeepEqual(progress.running, []string{string(run.Spec.Checks[0].ID)}) {
+		t.Fatalf("running executions = %#v", progress.running)
+	}
+
+	if !reflect.DeepEqual(progress.next, []string{string(run.Spec.Checks[1].ID)}) {
+		t.Fatalf("next executions = %#v", progress.next)
 	}
 }
 
