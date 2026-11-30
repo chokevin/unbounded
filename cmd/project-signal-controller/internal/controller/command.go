@@ -146,7 +146,10 @@ func run(ctx context.Context, cfg config) error {
 		return fmt.Errorf("create manager: %w", err)
 	}
 
-	metrics.Registry.MustRegister(NewCertificationMetricsCollector(mgr.GetClient()))
+	metrics.Registry.MustRegister(
+		certificationRunProgressTimestamp,
+		NewCertificationMetricsCollector(mgr.GetClient()),
+	)
 
 	evidence, err := NewKubernetesEvidenceStore(
 		mgr.GetClient(),

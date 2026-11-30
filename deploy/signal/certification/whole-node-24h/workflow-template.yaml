@@ -5,6 +5,7 @@ metadata:
     app.kubernetes.io/part-of: project-signal
   name: project-signal-whole-node-burn-v1
 spec:
+  activeDeadlineSeconds: 90000
   arguments:
     parameters:
     - name: invocation-id
@@ -370,8 +371,8 @@ spec:
         \ not isinstance(identity, dict):\n    raise SystemExit(\"resolved test identity\
         \ is missing\")\nparticipants = load(\"PARTICIPANTS_JSON\")\nroles = load(\"\
         PARTICIPANT_ROLES_JSON\")\nresolved_inputs = load(\"RESOLVED_INPUTS_JSON\"\
-        )\nif not isinstance(participants, list) or not 1 <= len(participants) <=\
-        \ 8:\n    raise SystemExit(\"participants must contain between 1 and 8 entries\"\
+        )\nif not isinstance(participants, list) or len(participants) != 1:\n    raise\
+        \ SystemExit(\"participants must contain exactly one entry\"\
         )\nif not isinstance(roles, dict) or set(roles) != {\n    str(index) for index\
         \ in range(len(participants))\n}:\n    raise SystemExit(\"participant roles\
         \ must exactly cover participant positions\")\noutcome = {\"Pass\": \"Passed\"\

@@ -63,6 +63,62 @@ func TestWholeNodeCertificationBundle(t *testing.T) {
 	testMaterializer(t, materializer)
 }
 
+func TestWholeNodeCertificationCriticalInvariants(t *testing.T) {
+	t.Parallel()
+
+	required := map[string][]string{
+		"certification/whole-node-24h/certification-plan.yaml": {
+			"minParticipants: 1",
+			"maxParticipants: 1",
+			"invocationTimeout: 25h",
+			"maxAttempts: 1",
+		},
+		"certification/whole-node-24h/inputs-run.yaml": {
+			`"BURN_DURATION_SECONDS":"86400"`,
+			`"EXPECTED_GPU_COUNT":"8"`,
+		},
+		"certification/whole-node-24h/inputs-smoke.yaml": {
+			`"BURN_DURATION_SECONDS":"120"`,
+			`"EXPECTED_GPU_COUNT":"8"`,
+		},
+		"certification/whole-node-24h/workflow-template.yaml": {
+			"activeDeadlineSeconds: 90000",
+			"nvidia.com/gpu: '8'",
+			"participants must contain exactly one entry",
+		},
+		"observability/base/prometheus.yaml": {
+			"rule_files:",
+			"--storage.tsdb.retention.time=48h",
+			"mountPath: /etc/prometheus/rules",
+		},
+		"observability/base/project-signal.rules.yml": {
+			"ProjectSignalControllerDown",
+			"ProjectSignalRunProgressStale",
+			"ProjectSignalGPUMetricsMissing",
+			"ProjectSignalRemoteWriteFailures",
+		},
+	}
+
+	for path, values := range required {
+		path := path
+		values := values
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+
+			content, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			for _, value := range values {
+				if !strings.Contains(string(content), value) {
+					t.Errorf("%s does not contain %q", path, value)
+				}
+			}
+		})
+	}
+}
+
 func TestProviderCertificationInitCreatesPortableWorkspace(t *testing.T) {
 	t.Parallel()
 
@@ -157,6 +213,7 @@ func TestProviderCertificationRunbookDocumentsCompleteLifecycle(t *testing.T) {
 		"spec.sourceCommit",
 		"spec.nodeSelector",
 		"spec.providerLabel",
+		"spec.expectedNodeCount",
 		"spec.expectedGPUCount",
 		"spec.expectedGPUProductRegex",
 		"spec.certification.plan",
@@ -170,6 +227,7 @@ func TestProviderCertificationRunbookDocumentsCompleteLifecycle(t *testing.T) {
 		"spec.images.adapter",
 		"ACTION=preflight",
 		"ACTION=start",
+		"ACTION=restart",
 		"ACTION=status",
 		"ACTION=uninstall",
 		"status.isolation: none",
@@ -230,8 +288,16 @@ case "$*" in
     fi
     ;;
   *" get nodes "*)
-    if [[ "${MOCK_NODE_COUNT:-2}" == "0" ]]; then
+    if [[ "${MOCK_NODE_COUNT:-1}" == "0" ]]; then
       printf '{"items":[]}\n'
+      exit
+    fi
+    if [[ "${MOCK_NODE_COUNT:-1}" == "1" ]]; then
+      cat <<'EOF'
+{"items":[
+  {"metadata":{"name":"provider-node-a","labels":{"unbounded-cloud.io/site":"provider-a"}},"spec":{"unschedulable":false},"status":{"conditions":[{"type":"Ready","status":"True"}],"capacity":{"nvidia.com/gpu":"8"},"allocatable":{"nvidia.com/gpu":"8"}}}
+]}
+EOF
       exit
     fi
     cat <<'EOF'
@@ -302,6 +368,7 @@ spec:
   nodeSelector:
     unbounded-cloud.io/site: provider-a
   providerLabel: unbounded-cloud.io/site
+  expectedNodeCount: 1
   expectedGPUCount: 8
   expectedGPUProductRegex: "^NVIDIA B200$"
   certification:
@@ -339,11 +406,28 @@ spec:
 
 	output, err := command.CombinedOutput()
 	if err != nil {
-		t.Fatalf("preflight two discovered Nodes: %v\n%s", err, output)
+		t.Fatalf("preflight one discovered Node: %v\n%s", err, output)
 	}
 
-	if !strings.Contains(string(output), "nodes=2") {
+	if !strings.Contains(string(output), "nodes=1") {
 		t.Fatalf("preflight output does not report discovered Nodes:\n%s", output)
+	}
+
+	command = exec.Command(script, "preflight", configPath)
+	command.Dir = repoRoot
+	command.Env = append(
+		os.Environ(),
+		"PATH="+binDir+":"+os.Getenv("PATH"),
+		"MOCK_NODE_COUNT=2",
+	)
+
+	output, err = command.CombinedOutput()
+	if err == nil {
+		t.Fatalf("preflight unexpectedly accepted multiple provider Nodes:\n%s", output)
+	}
+
+	if !strings.Contains(string(output), "matched 2 provider Nodes; expected exactly 1") {
+		t.Fatalf("multiple-node failure is unclear:\n%s", output)
 	}
 
 	command = exec.Command(script, "preflight", configPath)
@@ -360,7 +444,7 @@ spec:
 		t.Fatalf("preflight unexpectedly accepted an empty provider selector:\n%s", output)
 	}
 
-	if !strings.Contains(string(output), "did not match any provider Nodes") {
+	if !strings.Contains(string(output), "matched 0 provider Nodes; expected exactly 1") {
 		t.Fatalf("empty-selector failure is unclear:\n%s", output)
 	}
 
@@ -437,6 +521,157 @@ spec:
 	}
 }
 
+func TestProviderCertificationCleanupPreservesUnownedNodeMetadata(t *testing.T) {
+	t.Parallel()
+
+	repoRoot, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tempDir := t.TempDir()
+	nodesPath := filepath.Join(tempDir, "nodes-source.json")
+	patchPath := filepath.Join(tempDir, "patch.json")
+	if err := os.WriteFile(nodesPath, []byte(`{"items":[{
+  "metadata":{
+    "name":"provider-node-a",
+    "labels":{
+      "signal.unbounded-cloud.io/reserved-node-uid":"node-uid",
+      "signal.unbounded-cloud.io/keep-label":"keep"
+    },
+    "annotations":{
+      "signal.unbounded-cloud.io/reserved-by":"run-a",
+      "signal.unbounded-cloud.io/keep-annotation":"keep"
+    }
+  },
+  "spec":{"unschedulable":true}
+}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	script := filepath.Join(
+		repoRoot,
+		"hack/agent/skills/project-signal-provider-certification/scripts/project-signal-certification.sh",
+	)
+	command := exec.Command(
+		"bash",
+		"-c",
+		`set -euo pipefail
+PROJECT_SIGNAL_LIB_ONLY=true source "$1"
+WORK_DIR="$2"
+SELECTOR="unbounded-cloud.io/site=provider-a"
+NODES_SOURCE="$3"
+PATCH_OUTPUT="$4"
+kube() {
+  if [[ "$1 $2" == "get nodes" ]]; then
+    cat "${NODES_SOURCE}"
+    return
+  fi
+  local previous=""
+  for argument in "$@"; do
+    if [[ "${previous}" == "-p" ]]; then
+      printf "%s" "${argument}" >"${PATCH_OUTPUT}"
+      return
+    fi
+    previous="${argument}"
+  done
+  return 1
+}
+clean_node_markers`,
+		"cleanup-test",
+		script,
+		tempDir,
+		nodesPath,
+		patchPath,
+	)
+	command.Dir = repoRoot
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("clean node markers: %v\n%s", err, output)
+	}
+
+	var patch map[string]any
+	content, err := os.ReadFile(patchPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(content, &patch); err != nil {
+		t.Fatalf("decode cleanup patch: %v\n%s", err, content)
+	}
+
+	encoded := string(content)
+	for _, value := range []string{
+		`"signal.unbounded-cloud.io/reserved-node-uid":null`,
+		`"signal.unbounded-cloud.io/reserved-by":null`,
+		`"unschedulable":false`,
+	} {
+		if !strings.Contains(encoded, value) {
+			t.Errorf("cleanup patch does not contain %s: %s", value, encoded)
+		}
+	}
+	for _, value := range []string{"keep-label", "keep-annotation"} {
+		if strings.Contains(encoded, value) {
+			t.Errorf("cleanup patch modifies unowned metadata %q: %s", value, encoded)
+		}
+	}
+}
+
+func TestProviderCertificationStopsFullCampaignAfterAdmission(t *testing.T) {
+	t.Parallel()
+
+	repoRoot, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	patchPath := filepath.Join(t.TempDir(), "campaign-patch.txt")
+	script := filepath.Join(
+		repoRoot,
+		"hack/agent/skills/project-signal-provider-certification/scripts/project-signal-certification.sh",
+	)
+	command := exec.Command(
+		"bash",
+		"-c",
+		`set -euo pipefail
+PROJECT_SIGNAL_LIB_ONLY=true source "$1"
+EXPECTED_NODES=1
+INSTALLATION=provider-24h
+PATCH_OUTPUT="$2"
+kube() {
+  if [[ "$*" == "-n project-signal get certificationcampaigns -o json" ]]; then
+    cat <<'EOF'
+{"items":[{
+  "metadata":{"name":"campaign-a"},
+  "spec":{"policy":{"name":"project-signal-provider-24h-full"}},
+  "status":{"currentRun":{"name":"run-a"}}
+}]}
+EOF
+    return
+  fi
+  printf "%s" "$*" >"${PATCH_OUTPUT}"
+}
+stop_full_campaign_after_admission`,
+		"admission-test",
+		script,
+		patchPath,
+	)
+	command.Dir = repoRoot
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("stop full campaign after admission: %v\n%s", err, output)
+	}
+	if !strings.Contains(string(output), "admitted 1 Run") {
+		t.Fatalf("admission confirmation is missing:\n%s", output)
+	}
+
+	patch, err := os.ReadFile(patchPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(patch), `{"spec":{"stop":true}}`) {
+		t.Fatalf("campaign stop patch = %s", patch)
+	}
+}
+
 func TestProviderCertificationUsesConfiguredCertificationPlan(t *testing.T) {
 	t.Parallel()
 
@@ -462,6 +697,13 @@ func TestProviderCertificationUsesConfiguredCertificationPlan(t *testing.T) {
 	if !strings.Contains(source, `inputs="${SMOKE_INPUTS}"`) ||
 		!strings.Contains(source, `inputs="${RUN_INPUTS}"`) {
 		t.Fatal("provider lifecycle does not use the configured smoke and run inputs")
+	}
+	if !strings.Contains(source, "stopOnFailure:true") {
+		t.Fatal("provider lifecycle does not stop campaigns after a failed Run")
+	}
+	if !strings.Contains(source, "stop_full_campaign_after_admission") ||
+		!strings.Contains(source, `'{"spec":{"stop":true}}'`) {
+		t.Fatal("provider lifecycle does not stop the full campaign after first admission")
 	}
 }
 

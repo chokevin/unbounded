@@ -139,13 +139,19 @@ func (r *CampaignEnrollmentReconciler) ensureCampaign(
 	}
 
 	now := r.now()
+
+	labels := map[string]string{
+		RunNodeLabel: node.Name,
+	}
+	if installation := policy.Labels[InstallationLabel]; installation != "" {
+		labels[InstallationLabel] = installation
+	}
+
 	campaign := &signalv1.CertificationCampaign{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
 			Namespace: r.Namespace,
-			Labels: map[string]string{
-				RunNodeLabel: node.Name,
-			},
+			Labels:    labels,
 		},
 		Spec: signalv1.CertificationCampaignSpec{
 			Policy: signalv1.PinnedCampaignPolicy{

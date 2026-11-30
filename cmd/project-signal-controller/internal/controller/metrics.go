@@ -20,6 +20,14 @@ const metricsCollectionTimeout = 5 * time.Second
 
 var gpuTflopsMetricPattern = regexp.MustCompile(`^gpu([0-7])MinTflops$`)
 
+var certificationRunProgressTimestamp = prometheus.NewGaugeVec(
+	prometheus.GaugeOpts{
+		Name: "project_signal_certification_run_progress_timestamp_seconds",
+		Help: "Unix timestamp of the most recent controller progress observation for a CertificationRun.",
+	},
+	[]string{"namespace", "run", "run_uid", "profile"},
+)
+
 type CertificationMetricsCollector struct {
 	reader               client.Reader
 	completedMeasurement *prometheus.Desc

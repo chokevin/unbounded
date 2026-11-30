@@ -12,6 +12,7 @@ spec:
   nodeSelector:
     unbounded-cloud.io/site: replace-with-provider-identifier
   providerLabel: unbounded-cloud.io/site
+  expectedNodeCount: 1
   expectedGPUCount: 8
   expectedGPUProductRegex: "^NVIDIA B200$"
   certification:

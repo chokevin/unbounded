@@ -1,0 +1,53 @@
+groups:
+  - name: project-signal-certification
+    rules:
+      - alert: ProjectSignalControllerDown
+        expr: up{job="project-signal-controller"} != 1
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: Project Signal controller metrics target is down
+      - alert: ProjectSignalRunProgressStale
+        expr: |
+          (
+            time() -
+            project_signal_certification_run_progress_timestamp_seconds
+            > 90
+          )
+          unless on(namespace, run)
+          project_signal_fleet_certification_run_finished_timestamp_seconds
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: Project Signal certification progress is stale
+      - alert: ProjectSignalGPUMetricsMissing
+        expr: |
+          (
+            count(DCGM_FI_DEV_GPU_UTIL{provider!=""}) < 8
+          )
+          and on()
+          (
+            count(
+              (
+                time() -
+                project_signal_certification_run_progress_timestamp_seconds
+                < 90
+              )
+              unless on(namespace, run)
+              project_signal_fleet_certification_run_finished_timestamp_seconds
+            ) > 0
+          )
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: Fewer than eight provider GPU metrics series are available
+      - alert: ProjectSignalRemoteWriteFailures
+        expr: increase(prometheus_remote_storage_samples_failed_total[5m]) > 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: Project Signal Prometheus remote write is dropping samples

@@ -6,3 +6,11 @@ resources:
   - prometheus-rbac.yaml
   - prometheus.yaml
   - dcgm-exporter.yaml
+configMapGenerator:
+  - name: project-signal-central-prometheus-rules
+    files:
+      - project-signal.rules.yml
+generatorOptions:
+  disableNameSuffixHash: true
+  labels:
+    app.kubernetes.io/part-of: project-signal

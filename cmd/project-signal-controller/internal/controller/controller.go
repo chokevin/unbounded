@@ -58,6 +58,7 @@ const (
 	CampaignRequestSequence    = "signal.unbounded-cloud.io/campaign-sequence"
 	RunCampaignLabel           = "signal.unbounded-cloud.io/campaign"
 	RunCampaignUIDLabel        = "signal.unbounded-cloud.io/campaign-uid"
+	InstallationLabel          = "signal.unbounded-cloud.io/installation"
 	ExecutionAuthorityName     = "project-signal-execution-authority"
 	ExecutionStateName         = "project-signal-execution-state"
 	RunFinalizer               = "signal.unbounded-cloud.io/cleanup"
@@ -1142,11 +1143,7 @@ func newCertificationRun(
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      runName,
 			Namespace: namespace,
-			Labels: map[string]string{
-				RunNodeLabel:    node.Name,
-				RunProfileLabel: profile.Name,
-				RunSuiteLabel:   suite.Name,
-			},
+			Labels:    certificationRunLabels(node, profile, suite),
 			Annotations: map[string]string{
 				RunTriggerAnnotation:       "manual",
 				RunAdmissionAnnotation:     runAdmissionPending,
@@ -1211,11 +1208,7 @@ func newResolvedCertificationRun(
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      runName,
 			Namespace: namespace,
-			Labels: map[string]string{
-				RunNodeLabel:    node.Name,
-				RunProfileLabel: profile.Name,
-				RunSuiteLabel:   suite.Name,
-			},
+			Labels:    certificationRunLabels(node, profile, suite),
 			Annotations: map[string]string{
 				RunTriggerAnnotation:       "manual",
 				RunAdmissionAnnotation:     runAdmissionPending,
@@ -1241,6 +1234,24 @@ func newResolvedCertificationRun(
 			PlanProvenance: provenance.DeepCopy(),
 		},
 	}, nil
+}
+
+func certificationRunLabels(
+	node *corev1.Node,
+	profile *signalv1.CertificationProfile,
+	suite *signalv1.CertificationSuite,
+) map[string]string {
+	labels := map[string]string{
+		RunNodeLabel:    node.Name,
+		RunProfileLabel: profile.Name,
+		RunSuiteLabel:   suite.Name,
+	}
+
+	if installation := profile.Labels[InstallationLabel]; installation != "" {
+		labels[InstallationLabel] = installation
+	}
+
+	return labels
 }
 
 func (r *AdmissionReconciler) resolvePhasePlan(
@@ -4357,6 +4368,8 @@ func logCertificationRunProgress(
 	run *signalv1.CertificationRun,
 	state string,
 ) {
+	observeCertificationRunProgress(run, time.Now())
+
 	progress := certificationProgress(run)
 
 	runPhase := run.Status.Phase
@@ -4389,6 +4402,15 @@ func logCertificationRunProgress(
 		"executionsSkipped", progress.skipped,
 		"nextExecutions", progress.next,
 	)
+}
+
+func observeCertificationRunProgress(run *signalv1.CertificationRun, observedAt time.Time) {
+	certificationRunProgressTimestamp.WithLabelValues(
+		run.Namespace,
+		run.Name,
+		string(run.UID),
+		run.Spec.Profile.Name,
+	).Set(float64(observedAt.Unix()))
 }
 
 func runningRunStatuses(

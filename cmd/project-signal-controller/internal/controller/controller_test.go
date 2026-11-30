@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -29,6 +30,45 @@ import (
 
 	signalv1 "github.com/Azure/unbounded/api/signal/v1alpha1"
 )
+
+func TestCertificationRunLabelsAndProgressTimestamp(t *testing.T) {
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "provider-node"}}
+	profile := &signalv1.CertificationProfile{ObjectMeta: metav1.ObjectMeta{
+		Name: "provider-24h",
+		Labels: map[string]string{
+			InstallationLabel: "provider-24h",
+		},
+	}}
+	suite := &signalv1.CertificationSuite{ObjectMeta: metav1.ObjectMeta{Name: "whole-node-24h"}}
+
+	labels := certificationRunLabels(node, profile, suite)
+	if labels[InstallationLabel] != "provider-24h" {
+		t.Fatalf("installation label = %q, want provider-24h", labels[InstallationLabel])
+	}
+
+	run := &signalv1.CertificationRun{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "run-a",
+			Namespace: "project-signal",
+			UID:       types.UID("run-uid"),
+		},
+		Spec: signalv1.CertificationRunSpec{
+			Profile: signalv1.PinnedProfile{Name: "provider-24h"},
+		},
+	}
+	observedAt := time.Unix(1_800_000_000, 0)
+	observeCertificationRunProgress(run, observedAt)
+
+	got := testutil.ToFloat64(certificationRunProgressTimestamp.WithLabelValues(
+		"project-signal",
+		"run-a",
+		"run-uid",
+		"provider-24h",
+	))
+	if got != float64(observedAt.Unix()) {
+		t.Fatalf("progress timestamp = %v, want %v", got, observedAt.Unix())
+	}
+}
 
 func TestValidateCheckPlanVariableLengths(t *testing.T) {
 	t.Parallel()

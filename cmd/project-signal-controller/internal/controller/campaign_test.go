@@ -69,6 +69,10 @@ func TestCampaignEnrollmentCreatesReadyMatchingCampaign(t *testing.T) {
 	if campaign.Spec.StopOnFailure {
 		t.Fatal("StopOnFailure = true, want default false")
 	}
+
+	if campaign.Labels[InstallationLabel] != "provider-24h" {
+		t.Fatalf("installation label = %q, want provider-24h", campaign.Labels[InstallationLabel])
+	}
 }
 
 func TestCampaignEnrollmentSkipsUnreadyNode(t *testing.T) {
@@ -559,6 +563,9 @@ func campaignPolicy() *signalv1.CertificationCampaignPolicy {
 			Name:       "initial-validation",
 			UID:        types.UID("policy-uid"),
 			Generation: 2,
+			Labels: map[string]string{
+				InstallationLabel: "provider-24h",
+			},
 		},
 		Spec: signalv1.CertificationCampaignPolicySpec{
 			Profile: signalv1.PolicyProfileReference{Name: "complete-profile"},

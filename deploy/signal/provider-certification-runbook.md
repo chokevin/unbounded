@@ -2,7 +2,8 @@
 
 This runbook takes an operator who is new to Project Signal from an active
 Unbounded cluster to a monitored 24-hour, eight-GPU-per-node certification
-campaign. It uses one user-owned certification workspace and fails closed when
+campaign on exactly one worker. It uses one user-owned certification workspace
+and fails closed when
 the target capacity, immutable source, or metrics path is not ready.
 
 Unbounded owns the Machine identity and provider labels. Project Signal owns
@@ -26,8 +27,9 @@ infrastructure identities, or completed deployment configuration.
    including its scripts and WorkflowTemplates.
 4. Install one central Prometheus collector and the pinned DCGM exporter.
 5. Prove controller, GPU, and remote-write metrics are healthy.
-6. Run a two-minute burn on every selected Node and require every Run to pass.
-7. Launch one 24-hour burn on every selected Node.
+6. Run a two-minute burn on the selected Node and require the Run to pass.
+7. Launch one 24-hour burn on the selected Node, wait for admission, and set
+   the Campaign's monotonic stop control so it cannot admit a second Run.
 
 The workflow stops before the 24-hour campaign when any prerequisite, smoke
 Run, or required metric is unhealthy.
@@ -87,6 +89,7 @@ Replace every placeholder.
 | `spec.sourceCommit` | Full 40-character controller and adapter source commit | Must identify the immutable images; install verifies the controller startup version before creating authority, and it does not need to equal the lifecycle checkout HEAD |
 | `spec.nodeSelector` | Smallest labels selecting all intended Nodes and no others | Review `kubectl get nodes -l '<selector>'` |
 | `spec.providerLabel` | Canonical provider label | Must remain `unbounded-cloud.io/site` |
+| `spec.expectedNodeCount` | Number of selected workers | Must remain `1` |
 | `spec.expectedGPUCount` | GPUs per selected worker | Must remain `8` |
 | `spec.expectedGPUProductRegex` | Anchored expression for the approved GPU product | Compare with selected Node inventory |
 | `spec.certification.plan` | User-owned CertificationPlan | Defines the scripts, WorkflowTemplates, Tests, Suite, and assertions |
@@ -157,6 +160,7 @@ Common preflight and install failures:
 | Failure | Required correction |
 |---|---|
 | No selected Nodes | Correct the selector or provider labels |
+| Selector matches multiple Nodes | Narrow the selector until it identifies exactly one worker |
 | Missing, duplicate, or isolated Machine | Reconcile Machine identity and require `status.isolation: none` |
 | Node is unschedulable | Remove a non-Signal cordon before admission |
 | GPU capacity or allocatable count differs | Fix device discovery or select the intended worker class |
@@ -188,6 +192,20 @@ make signal-provider-certification ACTION=run CONFIG="$config"
 
 Standalone `smoke`, `run`, and `status` require an existing installation.
 
+After committing a configuration or certification-definition change, restart
+the full campaign with a clean cancellation and release:
+
+```bash
+make signal-provider-certification ACTION=restart CONFIG="$config"
+```
+
+`restart` cancels and releases Runs owned by the current full-campaign policy,
+deletes that policy and its Campaigns, reruns preflight, and creates a fresh
+policy UID. CertificationCampaign and CertificationRun execution identity is
+immutable by design; do not patch their pinned plan or participant fields.
+Campaign policies use `stopOnFailure: true`, so a failed clean-room attempt is
+preserved for diagnosis instead of silently admitting another Run.
+
 ## Monitor
 
 ```bash
@@ -199,7 +217,7 @@ make signal-provider-certification \
 The acceptance gate is:
 
 - every smoke Run passed and released;
-- one 24-hour Run is active for every selected Node;
+- one 24-hour Run is active on the selected Node;
 - Signal owns each worker reservation and cordon;
 - each burn Pod requests all eight GPUs;
 - controller and GPU targets are up;

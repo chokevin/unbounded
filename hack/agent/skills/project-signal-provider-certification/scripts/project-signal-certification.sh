@@ -22,6 +22,7 @@ Usage:
   project-signal-certification.sh install CONFIG
   project-signal-certification.sh smoke CONFIG
   project-signal-certification.sh run CONFIG
+  project-signal-certification.sh restart CONFIG
   project-signal-certification.sh start CONFIG
   project-signal-certification.sh status CONFIG
   project-signal-certification.sh uninstall CONFIG
@@ -197,6 +198,7 @@ load_config() {
   ENVIRONMENT="$(jq -r '.spec.environment // ""' "${CONFIG_JSON}")"
   SOURCE_COMMIT="$(jq -r '.spec.sourceCommit // ""' "${CONFIG_JSON}")"
   EXPECTED_NODES=0
+  EXPECTED_NODE_COUNT="$(jq -r '.spec.expectedNodeCount // 0' "${CONFIG_JSON}")"
   EXPECTED_GPUS="$(jq -r '.spec.expectedGPUCount // 0' "${CONFIG_JSON}")"
   PROVIDER_LABEL="$(jq -r '.spec.providerLabel // ""' "${CONFIG_JSON}")"
   PLAN="$(jq -r '.spec.certification.plan // ""' "${CONFIG_JSON}")"
@@ -271,6 +273,8 @@ preflight_config() {
     fail "spec.cluster must be the actual cluster identifier"
   [[ "${EXPECTED_GPUS}" == "8" ]] ||
     fail "spec.expectedGPUCount must be exactly 8"
+  [[ "${EXPECTED_NODE_COUNT}" == "1" ]] ||
+    fail "spec.expectedNodeCount must be exactly 1"
   [[ "${SOURCE_COMMIT}" =~ ^[0-9a-f]{40}$ ]] ||
     fail "spec.sourceCommit must be the exact 40-character controller image commit"
   [[ "${PROVIDER_LABEL}" == "unbounded-cloud.io/site" ]] ||
@@ -363,8 +367,8 @@ preflight_nodes() {
 
   local count
   count="$(jq '.items | length' "${nodes_json}")"
-  [[ "${count}" -gt 0 ]] ||
-    fail "selector ${SELECTOR} did not match any provider Nodes"
+  [[ "${count}" == "${EXPECTED_NODE_COUNT}" ]] ||
+    fail "selector ${SELECTOR} matched ${count} provider Nodes; expected exactly ${EXPECTED_NODE_COUNT}"
   EXPECTED_NODES="${count}"
 
   kube get machines -o json >"${machines_json}"
@@ -1000,7 +1004,7 @@ apply_profile_and_policy() {
       spec:{
         trigger:"OnNodeReady",
         duration:$duration,
-        stopOnFailure:false,
+        stopOnFailure:true,
         nodeSelector:{matchLabels:$labels},
         profile:{name:$profile,uid:$profileUID}
       }
@@ -1047,6 +1051,40 @@ wait_for_smoke() {
     sleep 10
   done
   fail "smoke did not complete on all Nodes within 30 minutes"
+}
+
+stop_full_campaign_after_admission() {
+  local deadline=$((SECONDS + 300))
+  local campaigns policy_name
+  local -a admitted=()
+
+  policy_name="project-signal-${INSTALLATION}-full"
+  while ((SECONDS < deadline)); do
+    campaigns="$(kube -n "${namespace}" get certificationcampaigns -o json)"
+    mapfile -t admitted < <(
+      jq -r --arg policy "${policy_name}" '
+        .items[] |
+        select(
+          .spec.policy.name == $policy and
+          (.status.currentRun.name // "") != ""
+        ) |
+        .metadata.name
+      ' <<<"${campaigns}"
+    )
+    if [[ "${#admitted[@]}" == "${EXPECTED_NODES}" ]]; then
+      local campaign
+      for campaign in "${admitted[@]}"; do
+        kube -n "${namespace}" patch certificationcampaign "${campaign}" \
+          --type=merge -p '{"spec":{"stop":true}}' >/dev/null
+      done
+      printf '24-hour campaign admitted %s Run and is stopped from admitting another\n' \
+        "${EXPECTED_NODES}"
+      return
+    fi
+    sleep 5
+  done
+
+  fail "24-hour campaign did not admit exactly ${EXPECTED_NODES} Run within 5 minutes"
 }
 
 cancel_runs_for_policy() {
@@ -1153,7 +1191,8 @@ run_mode() {
   if [[ "${mode}" == "smoke" ]]; then
     wait_for_smoke
   else
-    printf '24-hour campaigns launched for selector %s\n' "${SELECTOR}"
+    stop_full_campaign_after_admission
+    printf '24-hour campaign launched for selector %s\n' "${SELECTOR}"
   fi
 }
 
@@ -1220,24 +1259,43 @@ clean_node_markers() {
     patch="$(
       jq -c --arg name "${node}" '
         .items[] | select(.metadata.name == $name) |
-        ({
+        (.metadata.annotations["signal.unbounded-cloud.io/reserved-by"] // "") as $run |
+        (.metadata.labels["signal.unbounded-cloud.io/reserved-node-uid"] // "") as $nodeUID |
+        select($run != "" or $nodeUID != "") |
+        {
           metadata:{
-            labels: ((.metadata.labels // {}) |
-              with_entries(select(.key | startswith("signal.unbounded-cloud.io/"))) |
-              with_entries(.value = null)),
-            annotations: ((.metadata.annotations // {}) |
-              with_entries(select(.key | startswith("signal.unbounded-cloud.io/"))) |
-              with_entries(.value = null))
+            labels: (
+              if $nodeUID != ""
+              then {"signal.unbounded-cloud.io/reserved-node-uid":null}
+              else {}
+              end
+            ),
+            annotations: (
+              if $run != ""
+              then {"signal.unbounded-cloud.io/reserved-by":null}
+              else {}
+              end
+            )
           }
-        } + if (.metadata.labels["signal.unbounded-cloud.io/reserved-node-uid"] // "") != ""
-          then {spec:{unschedulable:false}}
-          else {}
-          end)
+        } +
+        if $run != "" and $nodeUID != ""
+        then {spec:{unschedulable:false}}
+        else {}
+        end
       ' "${nodes_json}"
     )"
-    [[ "${patch}" != '{"metadata":{"labels":{},"annotations":{}}}' ]] &&
+    [[ -n "${patch}" ]] &&
       kube patch node "${node}" --type=merge -p "${patch}"
   done < <(jq -r '.items[].metadata.name' "${nodes_json}")
+}
+
+restart_full() {
+  require_commands
+  preflight_config
+  verify_certification_source
+  preflight_context
+  cancel_runs_for_policy "project-signal-${INSTALLATION}-full"
+  run_mode full
 }
 
 uninstall_all() {
@@ -1299,6 +1357,9 @@ main() {
       ;;
     run)
       run_mode full
+      ;;
+    restart)
+      restart_full
       ;;
     start)
       install_all
