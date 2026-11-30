@@ -206,6 +206,21 @@ load_config() {
   RUN_INPUTS="$(jq -r '.spec.certification.runInputs // ""' "${CONFIG_JSON}")"
   PROFILE_NAME="$(jq -r '.spec.certification.profileName // ""' "${CONFIG_JSON}")"
   GRAFANA_DOMAIN="$(jq -r '.spec.observability.grafanaDomain // ""' "${CONFIG_JSON}")"
+  GRAFANA_DATASOURCE_UID="$(
+    jq -r '.spec.observability.grafanaDatasourceUID // ""' "${CONFIG_JSON}"
+  )"
+  GRAFANA_DASHBOARD_UID="$(
+    jq -r '.spec.observability.grafanaDashboardUID // ""' "${CONFIG_JSON}"
+  )"
+  GRAFANA_DASHBOARD_FILE="$(
+    jq -r '.spec.observability.grafanaDashboardFile // ""' "${CONFIG_JSON}"
+  )"
+  GRAFANA_DASHBOARD_REVISION="$(
+    jq -r '.spec.observability.grafanaDashboardRevision // ""' "${CONFIG_JSON}"
+  )"
+  GRAFANA_ROLLBACK_REVISION="$(
+    jq -r '.spec.observability.grafanaRollbackRevision // ""' "${CONFIG_JSON}"
+  )"
   METRICS_OVERLAY="$(jq -r '.spec.observability.metricsOverlay // ""' "${CONFIG_JSON}")"
   REMOTE_HOST="$(jq -r '.spec.execution.ssh.host // ""' "${CONFIG_JSON}")"
   INSTALLATION="${config_name}"
@@ -217,6 +232,7 @@ load_config() {
   PLAN="$(resolve_config_path "${PLAN}")"
   SMOKE_INPUTS="$(resolve_config_path "${SMOKE_INPUTS}")"
   RUN_INPUTS="$(resolve_config_path "${RUN_INPUTS}")"
+  GRAFANA_DASHBOARD_FILE="$(resolve_config_path "${GRAFANA_DASHBOARD_FILE}")"
   METRICS_OVERLAY="$(resolve_config_path "${METRICS_OVERLAY}")"
   PLAN_NAME="$(yq -r '.metadata.name // ""' "${PLAN}" 2>/dev/null || true)"
   SUITE_NAME="$(yq -r '.spec.suite.name // ""' "${PLAN}" 2>/dev/null || true)"
@@ -258,6 +274,64 @@ reject_placeholder() {
   [[ "${value}" != *replace-with* ]] || fail "${name} still contains a placeholder"
 }
 
+compute_file_digest() {
+  python3 - "$1" <<'PY'
+import hashlib
+import pathlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+print("sha256:" + hashlib.sha256(path.read_bytes()).hexdigest())
+PY
+}
+
+validate_grafana_dashboard() {
+  local actual_revision artifact_uid dashboard_json
+
+  [[ -f "${GRAFANA_DASHBOARD_FILE}" ]] ||
+    fail "spec.observability.grafanaDashboardFile must name a dashboard JSON file"
+  jq -e 'type == "object"' "${GRAFANA_DASHBOARD_FILE}" >/dev/null ||
+    fail "spec.observability.grafanaDashboardFile must contain a JSON object"
+
+  actual_revision="$(compute_file_digest "${GRAFANA_DASHBOARD_FILE}")"
+  [[ "${actual_revision}" == "${GRAFANA_DASHBOARD_REVISION}" ]] ||
+    fail "Grafana dashboard revision ${actual_revision} does not match ${GRAFANA_DASHBOARD_REVISION}"
+
+  artifact_uid="$(jq -r '.uid // ""' "${GRAFANA_DASHBOARD_FILE}")"
+  [[ "${artifact_uid}" == "${GRAFANA_DASHBOARD_UID}" ]] ||
+    fail "Grafana dashboard UID ${artifact_uid} does not match ${GRAFANA_DASHBOARD_UID}"
+  jq -e '
+    any(."__inputs"[]?;
+      .name == "DS_PROMETHEUS" and
+      .type == "datasource" and
+      .pluginId == "prometheus"
+    )
+  ' "${GRAFANA_DASHBOARD_FILE}" >/dev/null ||
+    fail "Grafana dashboard must declare the portable DS_PROMETHEUS input"
+
+  dashboard_json="$(jq -c . "${GRAFANA_DASHBOARD_FILE}")"
+  local required_query
+  for required_query in \
+    project_signal_certification_campaign_runs \
+    project_signal_certification_run_progress_timestamp_seconds \
+    project_signal_fleet_node_certification_status \
+    project_signal_fleet_certification_live_stage_verdict \
+    project_signal_fleet_certification_measurement \
+    DCGM_FI_DEV_GPU_UTIL \
+    DCGM_FI_DEV_GPU_TEMP \
+    DCGM_FI_DEV_MEMORY_TEMP \
+    DCGM_FI_DEV_POWER_USAGE \
+    DCGM_FI_DEV_FB_USED \
+    DCGM_FI_DEV_ROW_REMAP_FAILURE \
+    DCGM_FI_DEV_PCIE_REPLAY_COUNTER \
+    prometheus_remote_storage_samples_total \
+    prometheus_remote_storage_samples_failed_total \
+    prometheus_remote_storage_samples_pending; do
+    [[ "${dashboard_json}" == *"${required_query}"* ]] ||
+      fail "Grafana dashboard is missing required query ${required_query}"
+  done
+}
+
 preflight_config() {
   reject_placeholder "spec.context" "${CONTEXT}"
   reject_placeholder "spec.cluster" "${CLUSTER}"
@@ -268,6 +342,21 @@ preflight_config() {
   reject_placeholder "spec.certification.runInputs" "${RUN_INPUTS}"
   reject_placeholder "spec.certification.profileName" "${PROFILE_NAME}"
   reject_placeholder "spec.observability.grafanaDomain" "${GRAFANA_DOMAIN}"
+  reject_placeholder \
+    "spec.observability.grafanaDatasourceUID" \
+    "${GRAFANA_DATASOURCE_UID}"
+  reject_placeholder \
+    "spec.observability.grafanaDashboardUID" \
+    "${GRAFANA_DASHBOARD_UID}"
+  reject_placeholder \
+    "spec.observability.grafanaDashboardFile" \
+    "${GRAFANA_DASHBOARD_FILE}"
+  reject_placeholder \
+    "spec.observability.grafanaDashboardRevision" \
+    "${GRAFANA_DASHBOARD_REVISION}"
+  reject_placeholder \
+    "spec.observability.grafanaRollbackRevision" \
+    "${GRAFANA_ROLLBACK_REVISION}"
   reject_placeholder "spec.observability.metricsOverlay" "${METRICS_OVERLAY}"
   [[ "${CLUSTER}" != "cluster" && "${CLUSTER}" != "default" ]] ||
     fail "spec.cluster must be the actual cluster identifier"
@@ -310,6 +399,15 @@ preflight_config() {
   done
   [[ "${GRAFANA_DOMAIN}" =~ ^https://[^/]+/?$ ]] ||
     fail "spec.observability.grafanaDomain must be an HTTPS origin without a path"
+  [[ "${GRAFANA_DATASOURCE_UID}" =~ ^[A-Za-z0-9_-]{1,40}$ ]] ||
+    fail "spec.observability.grafanaDatasourceUID must be a Grafana UID"
+  [[ "${GRAFANA_DASHBOARD_UID}" =~ ^[A-Za-z0-9_-]{1,40}$ ]] ||
+    fail "spec.observability.grafanaDashboardUID must be a Grafana UID"
+  [[ "${GRAFANA_DASHBOARD_REVISION}" =~ ^sha256:[0-9a-f]{64}$ ]] ||
+    fail "spec.observability.grafanaDashboardRevision must be an immutable SHA-256 revision"
+  [[ "${GRAFANA_ROLLBACK_REVISION}" =~ ^sha256:[0-9a-f]{64}$ ]] ||
+    fail "spec.observability.grafanaRollbackRevision must be an immutable SHA-256 revision"
+  validate_grafana_dashboard
   [[ -d "${METRICS_OVERLAY}" && -f "${METRICS_OVERLAY}/kustomization.yaml" ]] ||
     fail "spec.observability.metricsOverlay must name a Kustomize directory"
 

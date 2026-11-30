@@ -105,6 +105,24 @@ func TestWholeNodeCertificationCriticalInvariants(t *testing.T) {
 			"ProjectSignalRemoteWriteFailures",
 			"ProjectSignalRemoteWriteStalled",
 		},
+		"observability/grafana/project-signal-provider-certification.json": {
+			"project_signal_certification_campaign_runs",
+			"project_signal_certification_run_progress_timestamp_seconds",
+			"project_signal_fleet_node_certification_status",
+			"project_signal_fleet_certification_live_stage_verdict",
+			"project_signal_fleet_certification_measurement",
+			"DCGM_FI_DEV_GPU_UTIL",
+			"DCGM_FI_DEV_GPU_TEMP",
+			"DCGM_FI_DEV_MEMORY_TEMP",
+			"DCGM_FI_DEV_POWER_USAGE",
+			"DCGM_FI_DEV_FB_USED",
+			"DCGM_FI_DEV_ROW_REMAP_FAILURE",
+			"DCGM_FI_DEV_PCIE_REPLAY_COUNTER",
+			"prometheus_remote_storage_samples_total",
+			"prometheus_remote_storage_samples_failed_total",
+			"prometheus_remote_storage_samples_pending",
+			"${DS_PROMETHEUS}",
+		},
 	}
 
 	for path, values := range required {
@@ -166,6 +184,17 @@ func TestProviderCertificationInitCreatesPortableWorkspace(t *testing.T) {
 	if !strings.Contains(string(config), "grafanaDomain: https://replace-with-grafana-domain") {
 		t.Fatal("generated config does not require the Grafana domain up front")
 	}
+	for _, field := range []string{
+		"grafanaDatasourceUID:",
+		"grafanaDashboardUID:",
+		"grafanaDashboardFile:",
+		"grafanaDashboardRevision:",
+		"grafanaRollbackRevision:",
+	} {
+		if !strings.Contains(string(config), field) {
+			t.Fatalf("generated config does not contain %s", field)
+		}
+	}
 	for _, path := range []string{
 		"certification-plan.yaml",
 		"gpu-burn-canary.sh",
@@ -189,6 +218,13 @@ func TestProviderCertificationInitCreatesPortableWorkspace(t *testing.T) {
 
 	if _, err := os.Stat(filepath.Join(target, "metrics-base", "kustomization.yaml")); err != nil {
 		t.Fatalf("generated workspace does not contain its metrics base: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(
+		target,
+		"grafana",
+		"project-signal-provider-certification.json",
+	)); err != nil {
+		t.Fatalf("generated workspace does not contain its Grafana dashboard: %v", err)
 	}
 
 	second := exec.Command(
@@ -229,6 +265,11 @@ func TestProviderCertificationRunbookDocumentsCompleteLifecycle(t *testing.T) {
 		"spec.certification.runInputs",
 		"spec.certification.profileName",
 		"spec.observability.grafanaDomain",
+		"spec.observability.grafanaDatasourceUID",
+		"spec.observability.grafanaDashboardUID",
+		"spec.observability.grafanaDashboardFile",
+		"spec.observability.grafanaDashboardRevision",
+		"spec.observability.grafanaRollbackRevision",
 		"spec.observability.metricsOverlay",
 		"spec.execution.ssh",
 		"spec.images.controller",
@@ -363,6 +404,15 @@ esac
 `)
 
 	configPath := filepath.Join(tempDir, "config.yaml")
+	dashboardPath := filepath.Join(
+		repoRoot,
+		"deploy/signal/observability/grafana/project-signal-provider-certification.json",
+	)
+	dashboard, err := os.ReadFile(dashboardPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dashboardDigest := sha256.Sum256(dashboard)
 
 	config := fmt.Sprintf(`apiVersion: signal.unbounded-cloud.io/v1alpha1
 kind: CertificationDeployment
@@ -386,6 +436,11 @@ spec:
     profileName: dynamic-provider-test
   observability:
     grafanaDomain: https://grafana.example.invalid
+    grafanaDatasourceUID: prometheus-test
+    grafanaDashboardUID: project-signal-provider-certification
+    grafanaDashboardFile: %s
+    grafanaDashboardRevision: sha256:%s
+    grafanaRollbackRevision: sha256:%s
     metricsOverlay: %s
   images:
     controller: example.invalid/controller@sha256:%s
@@ -395,6 +450,9 @@ spec:
 		filepath.Join(repoRoot, "deploy/signal/certification/whole-node-24h/certification-plan.yaml"),
 		filepath.Join(repoRoot, "deploy/signal/certification/whole-node-24h/inputs-smoke.yaml"),
 		filepath.Join(repoRoot, "deploy/signal/certification/whole-node-24h/inputs-run.yaml"),
+		dashboardPath,
+		hex.EncodeToString(dashboardDigest[:]),
+		strings.Repeat("d", 64),
 		metricsDir,
 		strings.Repeat("a", 64),
 		strings.Repeat("b", 64),
@@ -526,6 +584,46 @@ spec:
 
 	if !strings.Contains(string(output), "Unbounded must already be active") {
 		t.Fatalf("missing-Unbounded failure is unclear:\n%s", output)
+	}
+
+	badRevision := strings.Replace(
+		config,
+		"grafanaDashboardRevision: sha256:"+hex.EncodeToString(dashboardDigest[:]),
+		"grafanaDashboardRevision: sha256:"+strings.Repeat("e", 64),
+		1,
+	)
+	if err := os.WriteFile(configPath, []byte(badRevision), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	command = exec.Command(script, "preflight", configPath)
+	command.Dir = repoRoot
+	command.Env = append(os.Environ(), "PATH="+binDir+":"+os.Getenv("PATH"))
+	output, err = command.CombinedOutput()
+	if err == nil {
+		t.Fatalf("preflight unexpectedly accepted a stale dashboard revision:\n%s", output)
+	}
+	if !strings.Contains(string(output), "Grafana dashboard revision") {
+		t.Fatalf("dashboard revision failure is unclear:\n%s", output)
+	}
+
+	badUID := strings.Replace(
+		config,
+		"grafanaDashboardUID: project-signal-provider-certification",
+		"grafanaDashboardUID: wrong-dashboard",
+		1,
+	)
+	if err := os.WriteFile(configPath, []byte(badUID), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	command = exec.Command(script, "preflight", configPath)
+	command.Dir = repoRoot
+	command.Env = append(os.Environ(), "PATH="+binDir+":"+os.Getenv("PATH"))
+	output, err = command.CombinedOutput()
+	if err == nil {
+		t.Fatalf("preflight unexpectedly accepted a mismatched dashboard UID:\n%s", output)
+	}
+	if !strings.Contains(string(output), "Grafana dashboard UID") {
+		t.Fatalf("dashboard UID failure is unclear:\n%s", output)
 	}
 }
 

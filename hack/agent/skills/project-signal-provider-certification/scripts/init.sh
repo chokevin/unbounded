@@ -10,8 +10,9 @@ config="${target}/provider-certification.yaml"
 certification="${target}/certification"
 metrics_base="${target}/metrics-base"
 metrics_overlay="${target}/metrics-overlay"
+grafana="${target}/grafana"
 
-for path in "${config}" "${certification}" "${metrics_base}" "${metrics_overlay}"; do
+for path in "${config}" "${certification}" "${metrics_base}" "${metrics_overlay}" "${grafana}"; do
 	if [[ -e "${path}" ]]; then
 		printf 'error: refusing to overwrite %s\n' "${path}" >&2
 		exit 1
@@ -30,6 +31,7 @@ cp \
 	"${certification}/"
 cp -R "${repo_root}/deploy/signal/observability/base" "${metrics_base}"
 cp -R "${repo_root}/deploy/signal/observability/overlay.example" "${metrics_overlay}"
+cp -R "${repo_root}/deploy/signal/observability/grafana" "${grafana}"
 
 sed -i.bak \
 	-e 's#  - ../base#  - ../metrics-base#' \
@@ -41,11 +43,13 @@ Created a self-contained Project Signal provider certification workspace:
   ${config}
   ${certification}/
   ${metrics_overlay}/
+  ${grafana}/
 
 Next:
   1. Define the certification scripts, WorkflowTemplates, and inputs under ${certification}/.
   2. Replace every placeholder in the config and metrics overlay, including
-     the Grafana domain and Prometheus remote-write configuration.
+     the Grafana resource UIDs, dashboard revisions, and Prometheus
+     remote-write configuration.
   3. Create the referenced remote-write identity Secret in the cluster.
   4. Validate the complete configuration without changing the cluster:
      make signal-provider-certification \\

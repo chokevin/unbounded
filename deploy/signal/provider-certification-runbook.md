@@ -7,10 +7,11 @@ and fails closed when
 the target capacity, immutable source, or metrics path is not ready.
 
 Unbounded owns the Machine identity and provider labels. Project Signal owns
-the controller, Argo integration, Prometheus and DCGM base, validation gates,
-execution, and cleanup. The user supplies the CertificationPlan, scripts,
-WorkflowTemplates, smoke and run inputs, Grafana domain, Prometheus
-remote-write configuration, credentials, and evidence retention.
+the controller, Argo integration, Prometheus and DCGM base, portable Grafana
+dashboard, validation gates, execution, and cleanup. The user supplies the
+CertificationPlan, scripts, WorkflowTemplates, smoke and run inputs, Grafana
+resource assignments, Prometheus remote-write configuration, credentials, and
+evidence retention.
 
 Never commit kubeconfigs, private keys, tokens, protected endpoints, live
 infrastructure identities, or completed deployment configuration.
@@ -74,7 +75,8 @@ The initializer refuses to overwrite an existing workspace. It copies:
 - a complete example `certification/` definition containing the plan, script,
   WorkflowTemplate, smoke inputs, and run inputs;
 - the version-matched metrics base; and
-- a Prometheus remote-write overlay template.
+- a Prometheus remote-write overlay template; and
+- the version-matched portable Grafana dashboard.
 
 ## Complete `provider-certification.yaml`
 
@@ -97,6 +99,11 @@ Replace every placeholder.
 | `spec.certification.runInputs` | Inputs for the full certification | Must define the approved qualification duration and workload shape |
 | `spec.certification.profileName` | Profile created for the selected workers | Must be a stable DNS label |
 | `spec.observability.grafanaDomain` | Grafana HTTPS origin | Selected before installation; do not include a path |
+| `spec.observability.grafanaDatasourceUID` | Existing Prometheus datasource UID | Must identify the datasource used when importing the dashboard |
+| `spec.observability.grafanaDashboardUID` | Dashboard UID | Must equal the UID embedded in the dashboard artifact |
+| `spec.observability.grafanaDashboardFile` | Portable dashboard JSON | Must declare the `DS_PROMETHEUS` input and required Signal, DCGM, and transport queries |
+| `spec.observability.grafanaDashboardRevision` | `sha256:` digest of the dashboard file | Preflight recomputes and requires an exact match |
+| `spec.observability.grafanaRollbackRevision` | Last known-good `sha256:` dashboard digest | Record before changing the active dashboard assignment |
 | `spec.observability.metricsOverlay` | Prometheus remote-write Kustomize overlay | Must contain the endpoint, credential reference, and exact cluster label |
 | `spec.execution.ssh` | Jumpbox host, port, identity file, and optional existing control socket | Required only when the API is not directly reachable |
 | `spec.images.controller` | Immutable controller image | Must use `@sha256:<digest>` and match `spec.sourceCommit` |
@@ -135,9 +142,11 @@ Create credentials or workload-identity bindings through the organization's
 approved secret-management path. Do not place literal credentials in the
 overlay or shell history.
 
-The Grafana domain is declared in the deployment config before preflight.
-Record its datasource UID, folder, dashboard UID, dashboard revision, and
-rollback revision in the certification evidence. Follow
+The Grafana domain, datasource UID, dashboard UID, dashboard artifact, current
+artifact revision, and rollback revision are declared before preflight.
+Preflight rejects a missing query family, a UID mismatch, or a stale artifact
+digest. Record the Grafana folder assignment in the certification evidence.
+Follow
 [the observability SOP](observability-sop.md) for the required panels and
 acceptance gate.
 

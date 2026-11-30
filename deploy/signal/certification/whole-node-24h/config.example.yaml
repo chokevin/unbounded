@@ -22,6 +22,11 @@ spec:
     profileName: provider-24h
   observability:
     grafanaDomain: https://replace-with-grafana-domain
+    grafanaDatasourceUID: replace-with-prometheus-datasource-uid
+    grafanaDashboardUID: project-signal-provider-certification
+    grafanaDashboardFile: grafana/project-signal-provider-certification.json
+    grafanaDashboardRevision: sha256:replace-with-dashboard-sha256
+    grafanaRollbackRevision: sha256:replace-with-last-known-good-dashboard-sha256
     metricsOverlay: metrics-overlay
   # When the Kubernetes API is reachable only from a jumpbox, uncomment this
   # block. Paths are local paths and may be relative to this config file.
