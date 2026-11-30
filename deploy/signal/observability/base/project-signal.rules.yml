@@ -44,6 +44,70 @@ groups:
           severity: critical
         annotations:
           summary: Fewer than eight provider GPU metrics series are available
+      - alert: ProjectSignalGPUUtilizationLow
+        expr: |
+          (
+            min(DCGM_FI_DEV_GPU_UTIL{provider!=""}) < 95
+          )
+          and on()
+          (
+            count(
+              (
+                time() -
+                project_signal_certification_run_progress_timestamp_seconds
+                < 90
+              )
+              unless on(namespace, run)
+              project_signal_fleet_certification_run_finished_timestamp_seconds
+            ) > 0
+          )
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: At least one certification GPU is below 95 percent utilization
+      - alert: ProjectSignalGPUTemperatureHigh
+        expr: max(DCGM_FI_DEV_GPU_TEMP{provider!=""}) >= 85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Provider GPU temperature is at least 85 C
+      - alert: ProjectSignalGPUMemoryTemperatureHigh
+        expr: max(DCGM_FI_DEV_MEMORY_TEMP{provider!=""}) >= 95
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Provider GPU memory temperature is at least 95 C
+      - alert: ProjectSignalGPURowRemapFailure
+        expr: max(DCGM_FI_DEV_ROW_REMAP_FAILURE{provider!=""}) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: A provider GPU reports a row-remap failure
+      - alert: ProjectSignalGPUUncorrectableRows
+        expr: max(DCGM_FI_DEV_UNCORRECTABLE_REMAPPED_ROWS{provider!=""}) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: A provider GPU reports uncorrectable remapped rows
+      - alert: ProjectSignalGPUCorrectableRows
+        expr: max(DCGM_FI_DEV_CORRECTABLE_REMAPPED_ROWS{provider!=""}) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: A provider GPU reports correctable remapped rows
+      - alert: ProjectSignalPCIeReplayIncrease
+        expr: max(increase(DCGM_FI_DEV_PCIE_REPLAY_COUNTER{provider!=""}[5m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Provider GPU PCIe replay counters increased
       - alert: ProjectSignalRemoteWriteFailures
         expr: increase(prometheus_remote_storage_samples_failed_total[5m]) > 0
         for: 2m
@@ -51,3 +115,25 @@ groups:
           severity: warning
         annotations:
           summary: Project Signal Prometheus remote write is dropping samples
+      - alert: ProjectSignalRemoteWriteStalled
+        expr: |
+          (
+            sum(rate(prometheus_remote_storage_samples_total[5m])) <= 0
+          )
+          and on()
+          (
+            count(
+              (
+                time() -
+                project_signal_certification_run_progress_timestamp_seconds
+                < 90
+              )
+              unless on(namespace, run)
+              project_signal_fleet_certification_run_finished_timestamp_seconds
+            ) > 0
+          )
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: Project Signal remote write is not sending samples

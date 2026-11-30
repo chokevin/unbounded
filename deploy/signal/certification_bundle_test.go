@@ -95,7 +95,15 @@ func TestWholeNodeCertificationCriticalInvariants(t *testing.T) {
 			"ProjectSignalControllerDown",
 			"ProjectSignalRunProgressStale",
 			"ProjectSignalGPUMetricsMissing",
+			"ProjectSignalGPUUtilizationLow",
+			"ProjectSignalGPUTemperatureHigh",
+			"ProjectSignalGPUMemoryTemperatureHigh",
+			"ProjectSignalGPURowRemapFailure",
+			"ProjectSignalGPUUncorrectableRows",
+			"ProjectSignalGPUCorrectableRows",
+			"ProjectSignalPCIeReplayIncrease",
 			"ProjectSignalRemoteWriteFailures",
+			"ProjectSignalRemoteWriteStalled",
 		},
 	}
 
