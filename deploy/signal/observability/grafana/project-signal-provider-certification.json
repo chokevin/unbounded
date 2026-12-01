@@ -1081,14 +1081,15 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "sum(prometheus_remote_storage_samples_pending{cluster=~\"$cluster\"})",
+          "expr": "min_over_time((sum(prometheus_remote_storage_samples_pending{cluster=~\"$cluster\"}))[5m:15s])",
           "instant": true,
-          "legendFormat": "pending",
+          "legendFormat": "persistent pending / 5m",
           "range": false,
           "refId": "B"
         }
       ],
-      "title": "Remote-write failures and backlog",
+      "description": "Failed samples over five minutes and queue depth that remained nonzero for the entire five-minute window. Short scrape-sized queue pulses are normal and excluded.",
+      "title": "Remote-write failures and persistent backlog",
       "type": "stat"
     },
     {

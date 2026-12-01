@@ -1635,6 +1635,52 @@ func TestWholeNodeBurnOutputsDoNotOverlapSharedVolume(t *testing.T) {
 	}
 }
 
+func TestGrafanaRemoteWritePanelIgnoresTransientBatches(t *testing.T) {
+	t.Parallel()
+
+	content, err := os.ReadFile(
+		"observability/grafana/project-signal-provider-certification.json",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var dashboard struct {
+		Panels []struct {
+			Title       string `json:"title"`
+			Description string `json:"description"`
+			Targets     []struct {
+				Expression string `json:"expr"`
+				Legend     string `json:"legendFormat"`
+			} `json:"targets"`
+		} `json:"panels"`
+	}
+	if err := json.Unmarshal(content, &dashboard); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, panel := range dashboard.Panels {
+		if panel.Title != "Remote-write failures and persistent backlog" {
+			continue
+		}
+		if !strings.Contains(panel.Description, "scrape-sized queue pulses") {
+			t.Fatal("remote-write panel must explain transient queue batches")
+		}
+		for _, target := range panel.Targets {
+			if target.Legend == "persistent pending / 5m" {
+				const expected = `min_over_time((sum(prometheus_remote_storage_samples_pending{cluster=~"$cluster"}))[5m:15s])`
+				if target.Expression != expected {
+					t.Fatalf("persistent backlog query = %q, want %q", target.Expression, expected)
+				}
+
+				return
+			}
+		}
+		t.Fatal("remote-write panel is missing the persistent backlog target")
+	}
+	t.Fatal("remote-write persistent backlog panel not found")
+}
+
 func writeExecutable(t *testing.T, path, content string) {
 	t.Helper()
 
