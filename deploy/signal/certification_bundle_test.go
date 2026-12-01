@@ -107,8 +107,9 @@ func TestWholeNodeCertificationCriticalInvariants(t *testing.T) {
 		},
 		"observability/grafana/project-signal-provider-certification.json": {
 			"project_signal_certification_campaign_runs",
-			"project_signal_certification_run_progress_timestamp_seconds",
 			"project_signal_fleet_node_certification_status",
+			"project_signal_fleet_certification_run_participant_info",
+			"project_signal_fleet_certification_run_finished_timestamp_seconds",
 			"project_signal_fleet_certification_live_stage_verdict",
 			"project_signal_fleet_certification_measurement",
 			"DCGM_FI_DEV_GPU_UTIL",

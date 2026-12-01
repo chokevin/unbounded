@@ -116,14 +116,10 @@
               {
                 "color": "green",
                 "value": null
-              },
-              {
-                "color": "red",
-                "value": 90
               }
             ]
           },
-          "unit": "s"
+          "unit": "short"
         },
         "overrides": []
       },
@@ -156,14 +152,14 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "max(time() - project_signal_certification_run_progress_timestamp_seconds{cluster=~\"$cluster\",run=~\"$run\"})",
+          "expr": "max by (phase,stage,stage_index,stage_total) (project_signal_fleet_node_certification_status{cluster=~\"$cluster\",node=~\"$node\"})",
           "instant": true,
-          "legendFormat": "progress age",
+          "legendFormat": "{{phase}} · {{stage_index}}/{{stage_total}} · {{stage}}",
           "range": false,
           "refId": "A"
         }
       ],
-      "title": "Run progress age",
+      "title": "Current node state",
       "type": "stat"
     },
     {
@@ -411,7 +407,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "DCGM_FI_DEV_GPU_UTIL{cluster=~\"$cluster\",provider=~\"$provider\"}",
+          "expr": "DCGM_FI_DEV_GPU_UTIL{cluster=~\"$cluster\",provider=~\"$provider\",hostname=~\"$node\"}",
           "legendFormat": "GPU {{gpu}}",
           "range": true,
           "refId": "A"
@@ -506,7 +502,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "DCGM_FI_DEV_GPU_TEMP{cluster=~\"$cluster\",provider=~\"$provider\"}",
+          "expr": "DCGM_FI_DEV_GPU_TEMP{cluster=~\"$cluster\",provider=~\"$provider\",hostname=~\"$node\"}",
           "legendFormat": "GPU {{gpu}} core",
           "range": true,
           "refId": "A"
@@ -517,7 +513,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "DCGM_FI_DEV_MEMORY_TEMP{cluster=~\"$cluster\",provider=~\"$provider\"}",
+          "expr": "DCGM_FI_DEV_MEMORY_TEMP{cluster=~\"$cluster\",provider=~\"$provider\",hostname=~\"$node\"}",
           "legendFormat": "GPU {{gpu}} memory",
           "range": true,
           "refId": "B"
@@ -609,7 +605,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "DCGM_FI_DEV_POWER_USAGE{cluster=~\"$cluster\",provider=~\"$provider\"}",
+          "expr": "DCGM_FI_DEV_POWER_USAGE{cluster=~\"$cluster\",provider=~\"$provider\",hostname=~\"$node\"}",
           "legendFormat": "GPU {{gpu}}",
           "range": true,
           "refId": "A"
@@ -700,7 +696,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "DCGM_FI_DEV_FB_USED{cluster=~\"$cluster\",provider=~\"$provider\"}",
+          "expr": "DCGM_FI_DEV_FB_USED{cluster=~\"$cluster\",provider=~\"$provider\",hostname=~\"$node\"}",
           "legendFormat": "GPU {{gpu}}",
           "range": true,
           "refId": "A"
@@ -765,7 +761,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "max(DCGM_FI_DEV_ROW_REMAP_FAILURE{cluster=~\"$cluster\",provider=~\"$provider\"})",
+          "expr": "max(DCGM_FI_DEV_ROW_REMAP_FAILURE{cluster=~\"$cluster\",provider=~\"$provider\",hostname=~\"$node\"})",
           "instant": true,
           "legendFormat": "row-remap failure",
           "range": false,
@@ -777,7 +773,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "max(DCGM_FI_DEV_UNCORRECTABLE_REMAPPED_ROWS{cluster=~\"$cluster\",provider=~\"$provider\"})",
+          "expr": "max(DCGM_FI_DEV_UNCORRECTABLE_REMAPPED_ROWS{cluster=~\"$cluster\",provider=~\"$provider\",hostname=~\"$node\"})",
           "instant": true,
           "legendFormat": "uncorrectable rows",
           "range": false,
@@ -789,7 +785,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "max(DCGM_FI_DEV_CORRECTABLE_REMAPPED_ROWS{cluster=~\"$cluster\",provider=~\"$provider\"})",
+          "expr": "max(DCGM_FI_DEV_CORRECTABLE_REMAPPED_ROWS{cluster=~\"$cluster\",provider=~\"$provider\",hostname=~\"$node\"})",
           "instant": true,
           "legendFormat": "correctable rows",
           "range": false,
@@ -855,7 +851,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "max(increase(DCGM_FI_DEV_PCIE_REPLAY_COUNTER{cluster=~\"$cluster\",provider=~\"$provider\"}[5m]))",
+          "expr": "max(increase(DCGM_FI_DEV_PCIE_REPLAY_COUNTER{cluster=~\"$cluster\",provider=~\"$provider\",hostname=~\"$node\"}[5m]))",
           "instant": true,
           "legendFormat": "replays / 5m",
           "range": false,
@@ -1091,7 +1087,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "project_signal_fleet_node_certification_status{cluster=~\"$cluster\"}",
+          "expr": "project_signal_fleet_node_certification_status{cluster=~\"$cluster\",node=~\"$node\"}",
           "format": "table",
           "instant": true,
           "legendFormat": "",
@@ -1234,19 +1230,42 @@
           "type": "prometheus",
           "uid": "${DS_PROMETHEUS}"
         },
-        "definition": "label_values(project_signal_certification_run_progress_timestamp_seconds{cluster=~\"$cluster\"}, run)",
+        "definition": "label_values(project_signal_fleet_node_certification_status{cluster=~\"$cluster\"}, node)",
         "hide": 0,
-        "includeAll": true,
-        "label": "Run",
-        "multi": true,
-        "name": "run",
+        "includeAll": false,
+        "label": "Node",
+        "multi": false,
+        "name": "node",
         "options": [],
         "query": {
-          "query": "label_values(project_signal_certification_run_progress_timestamp_seconds{cluster=~\"$cluster\"}, run)",
+          "query": "label_values(project_signal_fleet_node_certification_status{cluster=~\"$cluster\"}, node)",
           "refId": "PrometheusVariableQueryEditor-VariableQuery"
         },
         "refresh": 1,
         "regex": "",
+        "skipUrlSync": false,
+        "sort": 1,
+        "type": "query"
+      },
+      {
+        "current": {},
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${DS_PROMETHEUS}"
+        },
+        "definition": "query_result(sort_desc(max by (run) ((project_signal_fleet_certification_run_participant_info{cluster=~\"$cluster\",node=~\"$node\"} unless on (namespace,run,run_uid,profile,suite) project_signal_fleet_certification_run_finished_timestamp_seconds{cluster=~\"$cluster\"}) and on (namespace,campaign,node) project_signal_certification_campaign_info{cluster=~\"$cluster\",node=~\"$node\",phase=\"Running\"})))",
+        "hide": 0,
+        "includeAll": false,
+        "label": "Active Run",
+        "multi": false,
+        "name": "run",
+        "options": [],
+        "query": {
+          "query": "query_result(sort_desc(max by (run) ((project_signal_fleet_certification_run_participant_info{cluster=~\"$cluster\",node=~\"$node\"} unless on (namespace,run,run_uid,profile,suite) project_signal_fleet_certification_run_finished_timestamp_seconds{cluster=~\"$cluster\"}) and on (namespace,campaign,node) project_signal_certification_campaign_info{cluster=~\"$cluster\",node=~\"$node\",phase=\"Running\"})))",
+          "refId": "PrometheusVariableQueryEditor-VariableQuery"
+        },
+        "refresh": 1,
+        "regex": "/run=\"([^\"]+)\"/",
         "skipUrlSync": false,
         "sort": 1,
         "type": "query"
