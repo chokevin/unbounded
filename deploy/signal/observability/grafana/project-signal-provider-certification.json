@@ -43,6 +43,13 @@
           "color": {
             "mode": "thresholds"
           },
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          },
           "mappings": [],
           "thresholds": {
             "mode": "absolute",
@@ -118,32 +125,20 @@
                 "value": null
               }
             ]
-          },
-          "unit": "short"
+          }
         },
         "overrides": []
       },
       "gridPos": {
         "h": 5,
-        "w": 4,
+        "w": 8,
         "x": 4,
         "y": 0
       },
       "id": 2,
       "options": {
-        "colorMode": "background",
-        "graphMode": "area",
-        "justifyMode": "auto",
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "textMode": "auto",
-        "wideLayout": true
+        "cellHeight": "sm",
+        "showHeader": true
       },
       "targets": [
         {
@@ -152,15 +147,55 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "max by (phase,stage,stage_index,stage_total) (project_signal_fleet_node_certification_status{cluster=~\"$cluster\",node=~\"$node\"})",
+          "expr": "max by (node,profile,suite,phase,stage,stage_index,stage_total) (project_signal_fleet_node_certification_status{cluster=~\"$cluster\",node=~\"$node\"})",
+          "format": "table",
           "instant": true,
-          "legendFormat": "{{phase}} · {{stage_index}}/{{stage_total}} · {{stage}}",
+          "legendFormat": "",
           "range": false,
           "refId": "A"
         }
       ],
-      "title": "Current node state",
-      "type": "stat"
+      "title": "Current certification stage",
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {
+            "mode": "columns"
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "Value": true,
+              "__name__": true,
+              "cluster": true,
+              "instance": true,
+              "job": true
+            },
+            "indexByName": {
+              "node": 0,
+              "phase": 4,
+              "profile": 5,
+              "stage": 3,
+              "stage_index": 1,
+              "stage_total": 2,
+              "suite": 6
+            },
+            "renameByName": {
+              "node": "Node",
+              "phase": "Phase",
+              "profile": "Profile",
+              "stage": "Current stage",
+              "stage_index": "Stage",
+              "stage_total": "Total",
+              "suite": "Suite"
+            }
+          }
+        }
+      ],
+      "type": "table"
     },
     {
       "datasource": {
@@ -187,8 +222,8 @@
       },
       "gridPos": {
         "h": 5,
-        "w": 8,
-        "x": 8,
+        "w": 6,
+        "x": 12,
         "y": 0
       },
       "id": 3,
@@ -282,8 +317,8 @@
       },
       "gridPos": {
         "h": 5,
-        "w": 8,
-        "x": 16,
+        "w": 6,
+        "x": 18,
         "y": 0
       },
       "id": 4,
