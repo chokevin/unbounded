@@ -25,7 +25,10 @@ Usage:
   project-signal-certification.sh restart CONFIG
   project-signal-certification.sh start CONFIG
   project-signal-certification.sh status CONFIG
+  project-signal-certification.sh closeout CONFIG
   project-signal-certification.sh uninstall CONFIG
+
+The closeout action requires RUN and EVIDENCE_DIR in the environment.
 EOF
 }
 
@@ -1348,6 +1351,185 @@ cancel_and_release_runs() {
   fail "not all Runs released their Nodes within 15 minutes"
 }
 
+capture_run_evidence() {
+  local stage="$1"
+  local stage_dir="${EVIDENCE_DIR}/${stage}"
+  local run_json="${stage_dir}/run.json"
+  local run_uid campaign_name
+  local -a participant_nodes=()
+
+  mkdir -p "${stage_dir}"
+  kube -n "${namespace}" get certificationrun "${RUN_NAME}" -o json >"${run_json}"
+  run_uid="$(jq -r '.metadata.uid // ""' "${run_json}")"
+  [[ -n "${run_uid}" ]] || fail "Run ${RUN_NAME} has no UID"
+  campaign_name="$(jq -r '.spec.campaign.name // ""' "${run_json}")"
+  mapfile -t participant_nodes < <(jq -r '.spec.participants[].nodeName' "${run_json}")
+  [[ "${#participant_nodes[@]}" -gt 0 ]] ||
+    fail "Run ${RUN_NAME} has no participants"
+
+  if [[ -n "${campaign_name}" ]]; then
+    kube -n "${namespace}" get certificationcampaign "${campaign_name}" -o json \
+      >"${stage_dir}/campaign.json"
+  fi
+  kube -n "${namespace}" get workflows \
+    -l "signal.unbounded-cloud.io/run-uid=${run_uid}" -o json \
+    >"${stage_dir}/workflows.json"
+  kube -n "${namespace}" get pods \
+    -l "signal.unbounded-cloud.io/run-uid=${run_uid}" -o json \
+    >"${stage_dir}/run-pods.json"
+  kube get nodes "${participant_nodes[@]}" -o json >"${stage_dir}/nodes.json"
+  kube get pods -A -o json >"${stage_dir}/cluster-pods.json"
+  kube -n "${namespace}" get deployments,daemonsets,pods -o json \
+    >"${stage_dir}/runtime.json"
+}
+
+write_evidence_manifest() {
+  python3 - "${EVIDENCE_DIR}" <<'PY'
+import hashlib
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1])
+manifest = root / "manifest.sha256"
+lines = []
+for path in sorted(root.rglob("*")):
+    if not path.is_file() or path == manifest:
+        continue
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    lines.append(f"{digest}  {path.relative_to(root)}")
+manifest.write_text("\n".join(lines) + "\n", encoding="utf-8")
+PY
+}
+
+validate_run_cleanup() {
+  local stage_dir="${EVIDENCE_DIR}/post-closeout"
+  local run_json="${stage_dir}/run.json"
+  local run_uid
+
+  run_uid="$(jq -r '.metadata.uid // ""' "${run_json}")"
+  jq -e '
+    (.status.phase // "") | test("^(Succeeded|Failed|Inconclusive|Canceled)$")
+  ' "${run_json}" >/dev/null ||
+    fail "Run ${RUN_NAME} is not terminal after closeout"
+  jq -e '
+    any(.status.conditions[]?; .type == "Released" and .status == "True")
+  ' "${run_json}" >/dev/null ||
+    fail "Run ${RUN_NAME} did not report Released=True"
+  jq -e --arg expected "${EXPECTED_GPUS}" '
+    all(
+      .items[];
+      ([.status.conditions[]? | select(.type == "Ready")][0].status // "Unknown") == "True" and
+      (.spec.unschedulable // false) == false and
+      (.status.capacity["nvidia.com/gpu"] // "0") == $expected and
+      (.status.allocatable["nvidia.com/gpu"] // "0") == $expected and
+      (.metadata.labels["signal.unbounded-cloud.io/reserved-node-uid"] // "") == "" and
+      (.metadata.annotations["signal.unbounded-cloud.io/reserved-by"] // "") == ""
+    )
+  ' "${stage_dir}/nodes.json" >/dev/null ||
+    fail "Run ${RUN_NAME} participants are not Ready, schedulable, unreserved, and fully allocatable"
+  jq -e '
+    all(.items[]; (.status.phase // "") | test("^(Succeeded|Failed)$"))
+  ' "${stage_dir}/run-pods.json" >/dev/null ||
+    fail "Run ${RUN_NAME} still has active Pods"
+  jq -e --slurpfile run "${run_json}" '
+    [$run[0].spec.participants[].nodeName] as $nodes |
+    [
+      .items[] |
+      select(.spec.nodeName as $node | $nodes | index($node)) |
+      select((.status.phase // "") | test("^(Succeeded|Failed)$") | not) |
+      select(
+        [
+          (.spec.initContainers // [])[],
+          (.spec.containers // [])[]
+        ] |
+        any(
+          ((.resources.requests["nvidia.com/gpu"] // "0") | tonumber) > 0 or
+          ((.resources.limits["nvidia.com/gpu"] // "0") | tonumber) > 0
+        )
+      )
+    ] |
+    length == 0
+  ' "${stage_dir}/cluster-pods.json" >/dev/null ||
+    fail "Run ${RUN_NAME} participants still host active GPU-requesting Pods"
+
+  validate_metrics >"${stage_dir}/metrics-validation.txt"
+  jq -n \
+    --arg run "${RUN_NAME}" \
+    --arg uid "${run_uid}" \
+    --arg phase "$(jq -r '.status.phase' "${run_json}")" \
+    --argjson participants "$(jq '.spec.participants | length' "${run_json}")" \
+    '{
+      run: $run,
+      runUID: $uid,
+      phase: $phase,
+      released: true,
+      participants: $participants,
+      activeRunPods: 0,
+      activeGPURequestingPods: 0,
+      nodesReadySchedulableUnreserved: true,
+      metricsHealthy: true
+    }' >"${stage_dir}/verification.json"
+}
+
+closeout_run() {
+  local evidence_parent campaign_name phase deadline
+
+  require_commands
+  preflight_config
+  verify_certification_source
+  preflight_context
+  RUN_NAME="${RUN:-}"
+  reject_placeholder "RUN" "${RUN_NAME}"
+  [[ "${RUN_NAME}" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] ||
+    fail "RUN must be a DNS label"
+  [[ -n "${EVIDENCE_DIR:-}" ]] || fail "EVIDENCE_DIR is required"
+  evidence_parent="$(cd "$(dirname "${EVIDENCE_DIR}")" && pwd)"
+  EVIDENCE_DIR="${evidence_parent}/$(basename "${EVIDENCE_DIR}")"
+  [[ ! -e "${EVIDENCE_DIR}" ]] ||
+    fail "refusing to overwrite evidence directory: ${EVIDENCE_DIR}"
+  umask 077
+  mkdir "${EVIDENCE_DIR}"
+
+  capture_run_evidence pre-closeout
+  campaign_name="$(
+    jq -r '.spec.campaign.name // ""' "${EVIDENCE_DIR}/pre-closeout/run.json"
+  )"
+  if [[ -n "${campaign_name}" ]]; then
+    kube -n "${namespace}" patch certificationcampaign "${campaign_name}" \
+      --type=merge -p '{"spec":{"stop":true}}' >/dev/null
+  fi
+
+  phase="$(jq -r '.status.phase // ""' "${EVIDENCE_DIR}/pre-closeout/run.json")"
+  if [[ ! "${phase}" =~ ^(Succeeded|Failed|Inconclusive|Canceled)$ ]]; then
+    kube -n "${namespace}" patch certificationrun "${RUN_NAME}" \
+      --type=merge -p '{"spec":{"cancel":true}}' >/dev/null
+  fi
+
+  deadline=$((SECONDS + 900))
+  while ((SECONDS < deadline)); do
+    phase="$(
+      kube -n "${namespace}" get certificationrun "${RUN_NAME}" \
+        -o jsonpath='{.status.phase}'
+    )"
+    [[ "${phase}" =~ ^(Succeeded|Failed|Inconclusive|Canceled)$ ]] && break
+    sleep 5
+  done
+  [[ "${phase}" =~ ^(Succeeded|Failed|Inconclusive|Canceled)$ ]] ||
+    fail "Run ${RUN_NAME} did not become terminal within 15 minutes"
+
+  kube -n "${namespace}" patch certificationrun "${RUN_NAME}" \
+    --type=merge -p '{"spec":{"release":true}}' >/dev/null
+  kube -n "${namespace}" wait \
+    --for='jsonpath={.status.conditions[?(@.type=="Released")].status}=True' \
+    "certificationrun/${RUN_NAME}" --timeout=15m
+
+  capture_run_evidence post-closeout
+  validate_run_cleanup
+  write_evidence_manifest
+  printf 'Project Signal Run %s closed out; evidence: %s\n' \
+    "${RUN_NAME}" "${EVIDENCE_DIR}"
+}
+
 clean_node_markers() {
   local nodes_json="${WORK_DIR}/nodes.json"
   kube get nodes -l "${SELECTOR}" -o json >"${nodes_json}"
@@ -1466,6 +1648,9 @@ main() {
       ;;
     status)
       status
+      ;;
+    closeout)
+      closeout_run
       ;;
     uninstall)
       uninstall_all

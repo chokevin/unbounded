@@ -95,6 +95,11 @@ make signal-provider-certification ACTION=start CONFIG="$config"
 # Show Campaign, Run, Workflow, Pod, and remote-write state.
 make signal-provider-certification ACTION=status CONFIG="$config"
 
+# Stop one exact Run, release its Nodes, verify cleanup, and preserve evidence.
+RUN=<exact-run-name> \
+EVIDENCE_DIR=/secure/path/reference-closeout \
+make signal-provider-certification ACTION=closeout CONFIG="$config"
+
 # Cancel active Runs, release Nodes, and remove the complete Signal stack.
 make signal-provider-certification ACTION=uninstall CONFIG="$config"
 ```
@@ -113,6 +118,14 @@ present.
 The standalone `smoke`, `run`, and `status` actions require an existing
 installation. Use `install` first when running phases individually, or use
 `start` for the complete clean-cluster sequence.
+
+`closeout` preserves the installed controller, metrics, and dashboard. It
+captures the exact Run, Campaign, Workflows, Pods, participant Nodes, and
+runtime state before mutation; stops the owning Campaign; requests cancellation
+only when the Run is non-terminal; requests release; and fails unless the Run
+is terminal and released, participant Nodes are Ready, schedulable, unreserved,
+and fully allocatable, no active Run or GPU-requesting Pods remain, and metrics
+are healthy. It refuses to overwrite an existing evidence directory.
 
 ## Trust decision
 

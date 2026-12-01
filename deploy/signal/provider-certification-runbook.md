@@ -238,6 +238,33 @@ The acceptance gate is:
 Save exact commands and detailed logs in the protected evidence location. Shared
 evidence must use role-based terms and omit infrastructure identities.
 
+## Close out one Run without uninstalling Signal
+
+To terminate one exact reference Run while preserving the controller, metrics,
+dashboard, and other Runs:
+
+```bash
+RUN=<exact-run-name> \
+EVIDENCE_DIR=/secure/path/reference-closeout \
+make signal-provider-certification \
+  ACTION=closeout \
+  CONFIG="$config"
+```
+
+`closeout` refuses to overwrite an evidence directory. It captures the exact
+Run and derived Campaign, Workflows, Pods, participant Nodes, cluster Pod
+inventory, and runtime state before mutation. It stops the owning Campaign
+before requesting cancellation so no replacement Run is admitted, waits for a
+terminal phase, requests release, and waits for `Released=True`.
+
+The post-closeout gate requires every participant Node to be Ready, schedulable,
+unreserved, and fully GPU allocatable; no active Run Pod or GPU-requesting Pod
+may remain on a participant; and controller, GPU, and remote-write metrics must
+remain healthy. The evidence directory contains pre- and post-closeout JSON,
+the metrics validation result, a machine-readable verification summary, and a
+SHA-256 manifest. A canceled Run is operational closeout evidence, not a
+passing certification result.
+
 ## Teardown and clean-room retry
 
 Do not uninstall an active certification unless the campaign is intentionally

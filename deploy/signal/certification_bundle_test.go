@@ -278,6 +278,7 @@ func TestProviderCertificationRunbookDocumentsCompleteLifecycle(t *testing.T) {
 		"ACTION=start",
 		"ACTION=restart",
 		"ACTION=status",
+		"ACTION=closeout",
 		"ACTION=uninstall",
 		"status.isolation: none",
 		"remote-write",
@@ -288,6 +289,210 @@ func TestProviderCertificationRunbookDocumentsCompleteLifecycle(t *testing.T) {
 		if !strings.Contains(string(runbook), value) {
 			t.Errorf("provider certification runbook does not document %q", value)
 		}
+	}
+}
+
+func TestProviderCertificationCloseoutTargetsOneRunAndPreservesRuntime(t *testing.T) {
+	t.Parallel()
+
+	script, err := os.ReadFile(filepath.Join(
+		"..",
+		"..",
+		"hack/agent/skills/project-signal-provider-certification/scripts/project-signal-certification.sh",
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	source := string(script)
+	closeoutStart := strings.Index(source, "closeout_run() {")
+	if closeoutStart == -1 {
+		t.Fatal("closeout function not found")
+	}
+	closeoutEnd := strings.Index(source[closeoutStart:], "\n}\n")
+	if closeoutEnd == -1 {
+		t.Fatal("closeout function end not found")
+	}
+	closeout := source[closeoutStart : closeoutStart+closeoutEnd]
+
+	for _, required := range []string{
+		"capture_run_evidence pre-closeout",
+		`patch certificationcampaign "${campaign_name}"`,
+		`patch certificationrun "${RUN_NAME}"`,
+		`'{"spec":{"cancel":true}}'`,
+		`'{"spec":{"release":true}}'`,
+		`"certificationrun/${RUN_NAME}" --timeout=15m`,
+		"capture_run_evidence post-closeout",
+		"validate_run_cleanup",
+		"write_evidence_manifest",
+	} {
+		if !strings.Contains(closeout, required) {
+			t.Errorf("closeout does not contain %q", required)
+		}
+	}
+	for _, forbidden := range []string{
+		"helm uninstall",
+		"kube_delete_directory",
+		"kube_delete_all_if_registered",
+		"clean_node_markers",
+	} {
+		if strings.Contains(closeout, forbidden) {
+			t.Errorf("exact-Run closeout unexpectedly contains %q", forbidden)
+		}
+	}
+
+	stopCampaign := strings.Index(closeout, `patch certificationcampaign "${campaign_name}"`)
+	cancelRun := strings.Index(closeout, `'{"spec":{"cancel":true}}'`)
+	if stopCampaign == -1 || cancelRun == -1 || stopCampaign > cancelRun {
+		t.Fatal("closeout can cancel a Run before stopping its owning Campaign")
+	}
+}
+
+func TestProviderCertificationCloseoutCleanupGateIsFailClosed(t *testing.T) {
+	t.Parallel()
+
+	script, err := os.ReadFile(filepath.Join(
+		"..",
+		"..",
+		"hack/agent/skills/project-signal-provider-certification/scripts/project-signal-certification.sh",
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	source := string(script)
+	for _, required := range []string{
+		`Run ${RUN_NAME} did not report Released=True`,
+		`Run ${RUN_NAME} participants are not Ready, schedulable, unreserved, and fully allocatable`,
+		`Run ${RUN_NAME} still has active Pods`,
+		`Run ${RUN_NAME} participants still host active GPU-requesting Pods`,
+		`validate_metrics >"${stage_dir}/metrics-validation.txt"`,
+		`fail "refusing to overwrite evidence directory: ${EVIDENCE_DIR}"`,
+	} {
+		if !strings.Contains(source, required) {
+			t.Errorf("closeout cleanup gate does not contain %q", required)
+		}
+	}
+}
+
+func TestProviderCertificationCloseoutCleanupGateEvaluatesEvidence(t *testing.T) {
+	t.Parallel()
+
+	repoRoot, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	evidenceDir := t.TempDir()
+	postDir := filepath.Join(evidenceDir, "post-closeout")
+	if err := os.Mkdir(postDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fixtures := map[string]string{
+		"run.json": `{
+  "metadata":{"name":"run-a","uid":"run-uid"},
+  "spec":{"participants":[{"nodeName":"node-a","nodeUID":"node-uid"}]},
+  "status":{
+    "phase":"Canceled",
+    "conditions":[{"type":"Released","status":"True"}]
+  }
+}`,
+		"nodes.json": `{"items":[{
+  "metadata":{"name":"node-a","labels":{},"annotations":{}},
+  "spec":{"unschedulable":false},
+  "status":{
+    "capacity":{"nvidia.com/gpu":"8"},
+    "allocatable":{"nvidia.com/gpu":"8"},
+    "conditions":[{"type":"Ready","status":"True"}]
+  }
+}]}`,
+		"run-pods.json": `{"items":[{
+  "metadata":{"name":"completed-run-pod"},
+  "status":{"phase":"Succeeded"}
+}]}`,
+		"cluster-pods.json": `{"items":[{
+  "metadata":{"name":"non-gpu-agent"},
+  "spec":{
+    "nodeName":"node-a",
+    "containers":[{"resources":{"requests":{"cpu":"1"}}}]
+  },
+  "status":{"phase":"Running"}
+}]}`,
+	}
+	for name, content := range fixtures {
+		if err := os.WriteFile(filepath.Join(postDir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	script := filepath.Join(
+		repoRoot,
+		"hack/agent/skills/project-signal-provider-certification/scripts/project-signal-certification.sh",
+	)
+	command := exec.Command(
+		"bash",
+		"-c",
+		`set -euo pipefail
+PROJECT_SIGNAL_LIB_ONLY=true source "$1"
+EVIDENCE_DIR="$2"
+RUN_NAME=run-a
+EXPECTED_GPUS=8
+validate_metrics() { printf 'healthy\n'; }
+validate_run_cleanup`,
+		"closeout-cleanup-test",
+		script,
+		evidenceDir,
+	)
+	command.Dir = repoRoot
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("validate clean closeout evidence: %v\n%s", err, output)
+	}
+	verification, err := os.ReadFile(filepath.Join(postDir, "verification.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(verification), `"activeGPURequestingPods": 0`) {
+		t.Fatalf("verification summary omits GPU cleanup: %s", verification)
+	}
+
+	activeGPU := `{"items":[{
+  "metadata":{"name":"residual-gpu-pod"},
+  "spec":{
+    "nodeName":"node-a",
+    "containers":[{
+      "resources":{"requests":{"nvidia.com/gpu":"1"}}
+    }]
+  },
+  "status":{"phase":"Running"}
+}]}`
+	if err := os.WriteFile(
+		filepath.Join(postDir, "cluster-pods.json"),
+		[]byte(activeGPU),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	command = exec.Command(
+		"bash",
+		"-c",
+		`set -euo pipefail
+PROJECT_SIGNAL_LIB_ONLY=true source "$1"
+EVIDENCE_DIR="$2"
+RUN_NAME=run-a
+EXPECTED_GPUS=8
+validate_metrics() { printf 'healthy\n'; }
+validate_run_cleanup`,
+		"closeout-cleanup-test",
+		script,
+		evidenceDir,
+	)
+	command.Dir = repoRoot
+	output, err := command.CombinedOutput()
+	if err == nil {
+		t.Fatalf("cleanup gate accepted a residual GPU consumer:\n%s", output)
+	}
+	if !strings.Contains(string(output), "still host active GPU-requesting Pods") {
+		t.Fatalf("residual GPU failure is unclear:\n%s", output)
 	}
 }
 
