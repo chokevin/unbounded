@@ -407,7 +407,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "DCGM_FI_DEV_GPU_UTIL{cluster=~\"$cluster\",provider=~\"$provider\",hostname=~\"$node\"}",
+          "expr": "max by (gpu) (DCGM_FI_DEV_GPU_UTIL{cluster=~\"$cluster\",provider=~\"$provider\",hostname=~\"$node\"})",
           "legendFormat": "GPU {{gpu}}",
           "range": true,
           "refId": "A"
@@ -502,7 +502,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "DCGM_FI_DEV_GPU_TEMP{cluster=~\"$cluster\",provider=~\"$provider\",hostname=~\"$node\"}",
+          "expr": "max by (gpu) (DCGM_FI_DEV_GPU_TEMP{cluster=~\"$cluster\",provider=~\"$provider\",hostname=~\"$node\"})",
           "legendFormat": "GPU {{gpu}} core",
           "range": true,
           "refId": "A"
@@ -513,7 +513,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "DCGM_FI_DEV_MEMORY_TEMP{cluster=~\"$cluster\",provider=~\"$provider\",hostname=~\"$node\"}",
+          "expr": "max by (gpu) (DCGM_FI_DEV_MEMORY_TEMP{cluster=~\"$cluster\",provider=~\"$provider\",hostname=~\"$node\"})",
           "legendFormat": "GPU {{gpu}} memory",
           "range": true,
           "refId": "B"
@@ -605,7 +605,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "DCGM_FI_DEV_POWER_USAGE{cluster=~\"$cluster\",provider=~\"$provider\",hostname=~\"$node\"}",
+          "expr": "max by (gpu) (DCGM_FI_DEV_POWER_USAGE{cluster=~\"$cluster\",provider=~\"$provider\",hostname=~\"$node\"})",
           "legendFormat": "GPU {{gpu}}",
           "range": true,
           "refId": "A"
@@ -696,7 +696,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "DCGM_FI_DEV_FB_USED{cluster=~\"$cluster\",provider=~\"$provider\",hostname=~\"$node\"}",
+          "expr": "max by (gpu) (DCGM_FI_DEV_FB_USED{cluster=~\"$cluster\",provider=~\"$provider\",hostname=~\"$node\"})",
           "legendFormat": "GPU {{gpu}}",
           "range": true,
           "refId": "A"
