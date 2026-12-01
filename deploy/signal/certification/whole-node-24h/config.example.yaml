@@ -23,7 +23,7 @@ spec:
   observability:
     grafanaDomain: https://replace-with-grafana-domain
     grafanaDatasourceUID: replace-with-prometheus-datasource-uid
-    grafanaDashboardUID: project-signal-provider-certification
+    grafanaDashboardUID: project-signal-fleet-certification
     grafanaDashboardFile: grafana/project-signal-provider-certification.json
     grafanaDashboardRevision: sha256:replace-with-dashboard-sha256
     grafanaRollbackRevision: sha256:replace-with-last-known-good-dashboard-sha256

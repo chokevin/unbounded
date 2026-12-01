@@ -127,7 +127,26 @@
             ]
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Node"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "targetBlank": false,
+                    "title": "Open node certification details",
+                    "url": "/d/project-signal-node-certification/project-signal-node-certification-and-soak?orgId=1&var-datasource=project-signal-amw&var-cluster=${cluster}&var-namespace=${__data.fields.Namespace}&var-node=${__value.text}&var-campaign=$__all&var-active_run=&var-run=$__all&var-stage=$__all"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
       },
       "gridPos": {
         "h": 5,
@@ -147,7 +166,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "max by (node,profile,suite,phase,stage,stage_index,stage_total) (project_signal_fleet_node_certification_status{cluster=~\"$cluster\",node=~\"$node\"})",
+          "expr": "max by (namespace,node,profile,suite,phase,stage,stage_index,stage_total) (project_signal_fleet_node_certification_status{cluster=~\"$cluster\",node=~\"$node\"})",
           "format": "table",
           "instant": true,
           "legendFormat": "",
@@ -155,7 +174,7 @@
           "refId": "A"
         }
       ],
-      "title": "Current certification stage",
+      "title": "Node certification matrix",
       "transformations": [
         {
           "id": "labelsToFields",
@@ -175,15 +194,17 @@
               "job": true
             },
             "indexByName": {
-              "node": 0,
-              "phase": 4,
-              "profile": 5,
-              "stage": 3,
-              "stage_index": 1,
-              "stage_total": 2,
-              "suite": 6
+              "namespace": 0,
+              "node": 1,
+              "phase": 5,
+              "profile": 6,
+              "stage": 4,
+              "stage_index": 2,
+              "stage_total": 3,
+              "suite": 7
             },
             "renameByName": {
+              "namespace": "Namespace",
               "node": "Node",
               "phase": "Phase",
               "profile": "Profile",
@@ -323,18 +344,22 @@
       },
       "id": 4,
       "options": {
-        "legend": {
+        "displayMode": "gradient",
+        "maxVizHeight": 300,
+        "minVizHeight": 16,
+        "minVizWidth": 8,
+        "namePlacement": "auto",
+        "orientation": "horizontal",
+        "reduceOptions": {
           "calcs": [
             "lastNotNull"
           ],
-          "displayMode": "table",
-          "placement": "right",
-          "showLegend": true
+          "fields": "",
+          "values": false
         },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
+        "showUnfilled": true,
+        "sizing": "auto",
+        "valueMode": "color"
       },
       "targets": [
         {
@@ -343,14 +368,15 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "max by (run,stage,verdict) (project_signal_fleet_certification_live_stage_verdict{cluster=~\"$cluster\",run=~\"$run\"})",
-          "legendFormat": "{{run}} / {{stage}} / {{verdict}}",
-          "range": true,
+          "expr": "sum by (status) (project_signal_fleet_node_certification_status{cluster=~\"$cluster\",node=~\"$node\"})",
+          "instant": true,
+          "legendFormat": "{{status}}",
+          "range": false,
           "refId": "A"
         }
       ],
-      "title": "Live stage verdict",
-      "type": "timeseries"
+      "title": "Fleet certification state",
+      "type": "bargauge"
     },
     {
       "datasource": {
@@ -442,8 +468,8 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "max by (gpu) (DCGM_FI_DEV_GPU_UTIL{cluster=~\"$cluster\",provider=~\"$provider\",hostname=~\"$node\"})",
-          "legendFormat": "GPU {{gpu}}",
+          "expr": "max by (hostname,gpu) (DCGM_FI_DEV_GPU_UTIL{cluster=~\"$cluster\",provider=~\"$provider\",hostname=~\"$node\"})",
+          "legendFormat": "{{hostname}} GPU {{gpu}}",
           "range": true,
           "refId": "A"
         }
@@ -537,8 +563,8 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "max by (gpu) (DCGM_FI_DEV_GPU_TEMP{cluster=~\"$cluster\",provider=~\"$provider\",hostname=~\"$node\"})",
-          "legendFormat": "GPU {{gpu}} core",
+          "expr": "max by (hostname,gpu) (DCGM_FI_DEV_GPU_TEMP{cluster=~\"$cluster\",provider=~\"$provider\",hostname=~\"$node\"})",
+          "legendFormat": "{{hostname}} GPU {{gpu}} core",
           "range": true,
           "refId": "A"
         },
@@ -548,8 +574,8 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "max by (gpu) (DCGM_FI_DEV_MEMORY_TEMP{cluster=~\"$cluster\",provider=~\"$provider\",hostname=~\"$node\"})",
-          "legendFormat": "GPU {{gpu}} memory",
+          "expr": "max by (hostname,gpu) (DCGM_FI_DEV_MEMORY_TEMP{cluster=~\"$cluster\",provider=~\"$provider\",hostname=~\"$node\"})",
+          "legendFormat": "{{hostname}} GPU {{gpu}} memory",
           "range": true,
           "refId": "B"
         }
@@ -640,8 +666,8 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "max by (gpu) (DCGM_FI_DEV_POWER_USAGE{cluster=~\"$cluster\",provider=~\"$provider\",hostname=~\"$node\"})",
-          "legendFormat": "GPU {{gpu}}",
+          "expr": "max by (hostname,gpu) (DCGM_FI_DEV_POWER_USAGE{cluster=~\"$cluster\",provider=~\"$provider\",hostname=~\"$node\"})",
+          "legendFormat": "{{hostname}} GPU {{gpu}}",
           "range": true,
           "refId": "A"
         }
@@ -731,8 +757,8 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "max by (gpu) (DCGM_FI_DEV_FB_USED{cluster=~\"$cluster\",provider=~\"$provider\",hostname=~\"$node\"})",
-          "legendFormat": "GPU {{gpu}}",
+          "expr": "max by (hostname,gpu) (DCGM_FI_DEV_FB_USED{cluster=~\"$cluster\",provider=~\"$provider\",hostname=~\"$node\"})",
+          "legendFormat": "{{hostname}} GPU {{gpu}}",
           "range": true,
           "refId": "A"
         }
@@ -1093,7 +1119,26 @@
             ]
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Node"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "targetBlank": false,
+                    "title": "Open active run details",
+                    "url": "/d/project-signal-node-certification/project-signal-node-certification-and-soak?orgId=1&var-datasource=project-signal-amw&var-cluster=${cluster}&var-namespace=${__data.fields.Namespace}&var-node=${__value.text}&var-campaign=${__data.fields.Campaign}&var-active_run=${__data.fields.Run}&var-run=$__all&var-stage=$__all"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
       },
       "gridPos": {
         "h": 8,
@@ -1122,7 +1167,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "project_signal_fleet_node_certification_status{cluster=~\"$cluster\",node=~\"$node\"}",
+          "expr": "max by (namespace,node,run,campaign,profile,suite) ((project_signal_fleet_certification_run_participant_info{cluster=~\"$cluster\",node=~\"$node\"} unless on (namespace,run,run_uid,profile,suite) project_signal_fleet_certification_run_finished_timestamp_seconds{cluster=~\"$cluster\"}) and on (namespace,campaign,node) project_signal_certification_campaign_info{cluster=~\"$cluster\",node=~\"$node\",phase=\"Running\"})",
           "format": "table",
           "instant": true,
           "legendFormat": "",
@@ -1130,7 +1175,44 @@
           "refId": "A"
         }
       ],
-      "title": "Node certification state",
+      "title": "Active certification runs",
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {
+            "mode": "columns"
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "Value": true,
+              "__name__": true,
+              "cluster": true,
+              "instance": true,
+              "job": true
+            },
+            "indexByName": {
+              "campaign": 3,
+              "namespace": 0,
+              "node": 1,
+              "profile": 4,
+              "run": 2,
+              "suite": 5
+            },
+            "renameByName": {
+              "campaign": "Campaign",
+              "namespace": "Namespace",
+              "node": "Node",
+              "profile": "Profile",
+              "run": "Run",
+              "suite": "Suite"
+            }
+          }
+        }
+      ],
       "type": "table"
     },
     {
@@ -1267,9 +1349,9 @@
         },
         "definition": "label_values(project_signal_fleet_node_certification_status{cluster=~\"$cluster\"}, node)",
         "hide": 0,
-        "includeAll": false,
+        "includeAll": true,
         "label": "Node",
-        "multi": false,
+        "multi": true,
         "name": "node",
         "options": [],
         "query": {
@@ -1283,6 +1365,7 @@
         "type": "query"
       },
       {
+        "allValue": ".+",
         "current": {},
         "datasource": {
           "type": "prometheus",
@@ -1290,9 +1373,9 @@
         },
         "definition": "query_result(sort_desc(max by (run) ((project_signal_fleet_certification_run_participant_info{cluster=~\"$cluster\",node=~\"$node\"} unless on (namespace,run,run_uid,profile,suite) project_signal_fleet_certification_run_finished_timestamp_seconds{cluster=~\"$cluster\"}) and on (namespace,campaign,node) project_signal_certification_campaign_info{cluster=~\"$cluster\",node=~\"$node\",phase=\"Running\"})))",
         "hide": 0,
-        "includeAll": false,
-        "label": "Active Run",
-        "multi": false,
+        "includeAll": true,
+        "label": "Run",
+        "multi": true,
         "name": "run",
         "options": [],
         "query": {
@@ -1313,8 +1396,8 @@
   },
   "timepicker": {},
   "timezone": "browser",
-  "title": "Project Signal Provider Certification",
-  "uid": "project-signal-provider-certification",
+  "title": "Project Signal certification operations",
+  "uid": "project-signal-fleet-certification",
   "version": 1,
   "weekStart": ""
 }

@@ -110,7 +110,6 @@ func TestWholeNodeCertificationCriticalInvariants(t *testing.T) {
 			"project_signal_fleet_node_certification_status",
 			"project_signal_fleet_certification_run_participant_info",
 			"project_signal_fleet_certification_run_finished_timestamp_seconds",
-			"project_signal_fleet_certification_live_stage_verdict",
 			"project_signal_fleet_certification_measurement",
 			"DCGM_FI_DEV_GPU_UTIL",
 			"DCGM_FI_DEV_GPU_TEMP",
@@ -438,7 +437,7 @@ spec:
   observability:
     grafanaDomain: https://grafana.example.invalid
     grafanaDatasourceUID: prometheus-test
-    grafanaDashboardUID: project-signal-provider-certification
+    grafanaDashboardUID: project-signal-fleet-certification
     grafanaDashboardFile: %s
     grafanaDashboardRevision: sha256:%s
     grafanaRollbackRevision: sha256:%s
@@ -609,7 +608,7 @@ spec:
 
 	badUID := strings.Replace(
 		config,
-		"grafanaDashboardUID: project-signal-provider-certification",
+		"grafanaDashboardUID: project-signal-fleet-certification",
 		"grafanaDashboardUID: wrong-dashboard",
 		1,
 	)

@@ -316,7 +316,6 @@ validate_grafana_dashboard() {
     project_signal_fleet_node_certification_status \
     project_signal_fleet_certification_run_participant_info \
     project_signal_fleet_certification_run_finished_timestamp_seconds \
-    project_signal_fleet_certification_live_stage_verdict \
     project_signal_fleet_certification_measurement \
     DCGM_FI_DEV_GPU_UTIL \
     DCGM_FI_DEV_GPU_TEMP \
