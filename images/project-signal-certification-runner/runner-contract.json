@@ -39,7 +39,8 @@
     "stat",
     "ps",
     "ldd",
-    "nvidia-smi"
+    "nvidia-smi",
+    "dcgmi"
   ],
   "driver_injected_tools": [],
   "runtime_identity": {
@@ -56,6 +57,7 @@
     "CPU and NUMA workloads require approved host views, bindings, and scratch permissions.",
     "Storage workloads require the exact approved scratch mount and source; raw-device substitution is not authorized.",
     "Health and burn workloads require authorized current-boot kernel telemetry visibility.",
+    "DCGM diagnostics require assigned GPUs, runtime-injected driver libraries, and supported hardware.",
     "Image publication, deployment approval, and hardware qualification are separate gates."
   ]
 }

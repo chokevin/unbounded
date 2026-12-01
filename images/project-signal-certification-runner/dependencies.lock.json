@@ -9,6 +9,12 @@
     "sm_100",
     "compute_100"
   ],
+  "dcgm": {
+    "image": "nvcr.io/nvidia/cloud-native/dcgm@sha256:e30317a5f1e1e1c236784776d0c25ce7e48d93e18ed2a8224bb5d805aa98acb8",
+    "version": "4.6.0",
+    "dcgmi_sha256": "52b6366c64e40b39b11e033787f9513932b362550e47fd2cfa681ef00830bd3a",
+    "nvvs_sha256": "c0eaaa2afb4dca3b3759f67416ac2614a2c2ea20958da6bafd4a597d8a02842d"
+  },
   "nvidia_smi": {
     "version": "590.48.01",
     "package_version": "590.48.01-0ubuntu1",

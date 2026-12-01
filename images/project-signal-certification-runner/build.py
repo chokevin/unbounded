@@ -40,6 +40,21 @@ def check_inputs(root=ROOT):
         raise ValueError("The official CUDA base must include a full digest")
     if f"FROM {lock['base']}\n" not in (root / "Containerfile").read_text():
         raise ValueError("Containerfile and locked CUDA base disagree")
+    dcgm = lock.get("dcgm", {})
+    if set(dcgm) != {"image", "version", "dcgmi_sha256", "nvvs_sha256"}:
+        raise ValueError("The DCGM lock is incomplete")
+    if (
+        not re.fullmatch(
+            r"nvcr\.io/nvidia/cloud-native/dcgm@sha256:[0-9a-f]{64}",
+            dcgm["image"],
+        )
+        or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", dcgm["version"])
+        or not re.fullmatch(r"[0-9a-f]{64}", dcgm["dcgmi_sha256"])
+        or not re.fullmatch(r"[0-9a-f]{64}", dcgm["nvvs_sha256"])
+    ):
+        raise ValueError("The official DCGM image lock is invalid")
+    if f"FROM {dcgm['image']} AS dcgm\n" not in (root / "Containerfile").read_text():
+        raise ValueError("Containerfile and locked DCGM image disagree")
     nvidia_smi = lock.get("nvidia_smi", {})
     if set(nvidia_smi) != {
         "version", "package_version", "source_package", "url",
@@ -126,6 +141,8 @@ def check_inputs(root=ROOT):
         raise ValueError("Runner contract path tools are invalid")
     if "nvidia-smi" not in contract["path_tools"]:
         raise ValueError("The runner image must own nvidia-smi")
+    if "dcgmi" not in contract["path_tools"]:
+        raise ValueError("The runner image must own dcgmi")
     if contract["driver_injected_tools"]:
         raise ValueError("Runner contract driver-injected tools changed")
     if contract["runtime_identity"] != {

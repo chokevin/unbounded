@@ -136,6 +136,34 @@ def main():
         raise RuntimeError("nvidia-smi binary disagrees with the lock")
     if lock["nvidia_smi"]["version"] not in command([resolved["nvidia-smi"], "--help"]):
         raise RuntimeError("nvidia-smi executable version disagrees with the lock")
+    dcgmi = pathlib.Path(resolved["dcgmi"])
+    nvvs = pathlib.Path("/usr/libexec/datacenter-gpu-manager-4/nvvs")
+    if hashlib.sha256(dcgmi.read_bytes()).hexdigest() != lock["dcgm"]["dcgmi_sha256"]:
+        raise RuntimeError("dcgmi binary disagrees with the lock")
+    if not nvvs.is_file() or not os.access(nvvs, os.X_OK):
+        raise RuntimeError("Required NVVS diagnostic executable missing")
+    if hashlib.sha256(nvvs.read_bytes()).hexdigest() != lock["dcgm"]["nvvs_sha256"]:
+        raise RuntimeError("NVVS binary disagrees with the lock")
+    for executable in (dcgmi, nvvs):
+        version = command([str(executable), "--version"])
+        if not re.search(rf"\bversion:\s*{re.escape(lock['dcgm']['version'])}\b", version):
+            raise RuntimeError(f"DCGM executable version disagrees with the lock: {executable}")
+    required_dcgm_plugins = (
+        "cudaless/libpluginCommon.so.4",
+        "cuda12/libDiagnostic.so.4",
+        "cuda12/libMemory.so.4",
+        "cuda12/libMemtest.so.4",
+        "cuda12/libPcie.so.4",
+        "cuda12/libTargetedPower.so.4",
+        "cuda12/libTargetedStress.so.4",
+        "cuda12/libMemoryBandwidth.so.4",
+        "cuda12/libPulseTest.so.4",
+    )
+    plugin_root = pathlib.Path("/usr/libexec/datacenter-gpu-manager-4/plugins")
+    for relative in required_dcgm_plugins:
+        plugin = plugin_root / relative
+        if not plugin.is_file() or plugin.stat().st_size == 0:
+            raise RuntimeError(f"Required DCGM diagnostic plugin missing: {relative}")
     for literal in ("/bin/bash", "/bin/true", "/usr/sbin/sshd"):
         if not pathlib.Path(literal).is_file() or not os.access(literal, os.X_OK):
             raise RuntimeError(f"Required literal executable missing: {literal}")
@@ -191,7 +219,11 @@ def main():
         source.write_text("#include <omp.h>\nint main(void) { return omp_get_max_threads() < 1; }\n")
         command([resolved["cc"], "-O3", "-std=c11", "-fopenmp", str(source), "-o", str(output), "-lm"])
         loader_check(str(output))
-    loaders = [loader_check(resolved[name]) for name in ("nvbandwidth", "all_reduce_perf", "gpu_burn")]
+    loaders = [
+        loader_check(resolved[name])
+        for name in ("nvbandwidth", "all_reduce_perf", "gpu_burn", "dcgmi")
+    ]
+    loaders.append(loader_check(str(nvvs)))
     kernel = pathlib.Path("/opt/gpu-burn/compare.fatbin")
     if pathlib.Path.cwd() != kernel.parent or not kernel.is_file() or kernel.stat().st_size == 0:
         raise RuntimeError("Frozen gpu_burn argv requires its real compare.fatbin in the image working directory")
@@ -206,6 +238,14 @@ def main():
             "version": lock["nvidia_smi"]["version"],
             "sha256": lock["nvidia_smi"]["binary_sha256"],
             "driver_libraries": "runtime-injected",
+        },
+        "dcgm": {
+            "version": lock["dcgm"]["version"],
+            "dcgmi_path": str(dcgmi),
+            "dcgmi_sha256": lock["dcgm"]["dcgmi_sha256"],
+            "nvvs_path": str(nvvs),
+            "nvvs_sha256": lock["dcgm"]["nvvs_sha256"],
+            "diagnostic_plugins": list(required_dcgm_plugins),
         },
         "mpi_launcher_version": mpi_version,
         "resolved_tools": resolved, "sanitized_loader": loaders,

@@ -1,7 +1,18 @@
+FROM nvcr.io/nvidia/cloud-native/dcgm@sha256:e30317a5f1e1e1c236784776d0c25ce7e48d93e18ed2a8224bb5d805aa98acb8 AS dcgm
+
 FROM nvidia/cuda:12.8.1-devel-ubuntu24.04@sha256:4b9ed5fa8361736996499f64ecebf25d4ec37ff56e4d11323ccde10aa36e0c43
 
 ARG SOURCE_DATE_EPOCH=1792115941
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+
+COPY --from=dcgm /usr/bin/dcgmi /usr/bin/nv-hostengine /usr/bin/dcgmproftester12 /usr/bin/
+COPY --from=dcgm /usr/lib/x86_64-linux-gnu/libdcgm*.so* /usr/lib/x86_64-linux-gnu/
+COPY --from=dcgm /usr/libexec/datacenter-gpu-manager-4 /usr/libexec/datacenter-gpu-manager-4
+COPY --from=dcgm /usr/share/doc/datacenter-gpu-manager-4 /usr/share/doc/datacenter-gpu-manager-4
+COPY --from=dcgm /usr/share/doc/datacenter-gpu-manager-4-core /usr/share/doc/datacenter-gpu-manager-4-core
+COPY --from=dcgm /usr/share/doc/datacenter-gpu-manager-4-cuda12 /usr/share/doc/datacenter-gpu-manager-4-cuda12
+COPY --from=dcgm /usr/share/doc/datacenter-gpu-manager-4-proprietary /usr/share/doc/datacenter-gpu-manager-4-proprietary
+COPY --from=dcgm /usr/share/doc/datacenter-gpu-manager-4-proprietary-cuda12 /usr/share/doc/datacenter-gpu-manager-4-proprietary-cuda12
 
 COPY images/project-signal-certification-runner/dependencies.lock.json \
     images/project-signal-certification-runner/requirements.lock \

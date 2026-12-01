@@ -88,3 +88,31 @@ func TestRuntimeImageUsesFixedNonRootIdentity(t *testing.T) {
 		t.Fatal("Containerfile must run the full validator as the fixed runtime identity")
 	}
 }
+
+func TestRunnerIncludesPinnedOfficialDCGM(t *testing.T) {
+	t.Parallel()
+
+	lockContent, err := os.ReadFile(filepath.Clean("dependencies.lock.json"))
+	if err != nil {
+		t.Fatalf("read dependencies.lock.json: %v", err)
+	}
+	var lock struct {
+		DCGM struct {
+			Image string `json:"image"`
+		} `json:"dcgm"`
+	}
+	if err := json.Unmarshal(lockContent, &lock); err != nil {
+		t.Fatalf("decode dependencies.lock.json: %v", err)
+	}
+	if !strings.HasPrefix(lock.DCGM.Image, "nvcr.io/nvidia/cloud-native/dcgm@sha256:") {
+		t.Fatalf("DCGM image = %q, want official digest-pinned image", lock.DCGM.Image)
+	}
+
+	containerfile, err := os.ReadFile(filepath.Clean("Containerfile"))
+	if err != nil {
+		t.Fatalf("read Containerfile: %v", err)
+	}
+	if !strings.Contains(string(containerfile), "FROM "+lock.DCGM.Image+" AS dcgm\n") {
+		t.Fatal("Containerfile must copy diagnostics from the locked DCGM image")
+	}
+}

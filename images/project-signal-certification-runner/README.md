@@ -16,8 +16,12 @@ embedded script against its authoritative source revision and SHA-256.
   pinned in `dependencies.lock.json`, `requirements.lock`,
   `ubuntu.sources`, and `ubuntu-InRelease.sha256`.
 - Public workload tools include NCCL tests, NVBandwidth, GPU Burn, PyTorch,
-  OpenMPI, fio, compiler/OpenMP tooling, SSH, journal utilities, and a
-  checksum-pinned `nvidia-smi` executable matching the qualified driver.
+  OpenMPI, fio, compiler/OpenMP tooling, SSH, journal utilities, official
+  NVIDIA DCGM 4 diagnostics, and a checksum-pinned `nvidia-smi` executable
+  matching the qualified driver.
+- DCGM is copied from NVIDIA's digest-pinned `cloud-native/dcgm` image. The
+  `dcgmi` and NVVS executables are checksum-locked, and the CUDA 12 diagnostic
+  plugin set is verified during the no-GPU image check.
 - The image does not bundle NVIDIA driver libraries. The container runtime must
   inject the host driver libraries and devices; image validation binds only the
   unmodified `nvidia-smi` executable and its license.
