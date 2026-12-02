@@ -1930,14 +1930,32 @@ func TestGrafanaProviderDashboardLinksEncodeVariables(t *testing.T) {
 	}
 
 	for _, interpolation := range []string{
-		"${cluster:percentencode}",
+		"${__data.fields.Cluster:percentencode}",
 		"${__data.fields.Namespace:percentencode}",
 		"${__value.text:percentencode}",
+		"${__data.fields.Campaign:percentencode}",
 		"${__data.fields.Run:percentencode}",
 	} {
 		if !strings.Contains(text, interpolation) {
 			t.Fatalf("provider dashboard links do not safely encode %q", interpolation)
 		}
+	}
+	for _, queryFragment := range []string{
+		`"refId": "A"`,
+		`"refId": "B"`,
+		`"id": "joinByField"`,
+		`"byField": "participant_key"`,
+		`"participant_key"`,
+		"label_join",
+		"project_signal_fleet_certification_run_participant_info",
+	} {
+		if !strings.Contains(text, queryFragment) {
+			t.Fatalf("node matrix does not bind its active Run row through %q", queryFragment)
+		}
+	}
+	if !strings.Contains(text, `"options": "/Participant key|Cluster|Campaign|Run/"`) ||
+		!strings.Contains(text, `"id": "custom.hidden"`) {
+		t.Fatal("node matrix must retain row link fields while hiding them from the table")
 	}
 }
 

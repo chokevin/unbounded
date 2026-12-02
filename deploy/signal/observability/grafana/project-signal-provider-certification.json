@@ -140,9 +140,21 @@
                   {
                     "targetBlank": false,
                     "title": "Open node certification details",
-                    "url": "/d/project-signal-node-certification/project-signal-node-certification-and-soak?orgId=1&var-datasource=project-signal-amw&var-cluster=${cluster:percentencode}&var-namespace=${__data.fields.Namespace:percentencode}&var-node=${__value.text:percentencode}&var-campaign=$__all&var-run=$__all&var-stage=$__all"
+                    "url": "/d/project-signal-node-certification/project-signal-node-certification-and-soak?orgId=1&var-datasource=project-signal-amw&var-cluster=${__data.fields.Cluster:percentencode}&var-namespace=${__data.fields.Namespace:percentencode}&var-node=${__value.text:percentencode}&var-campaign=${__data.fields.Campaign:percentencode}&var-active_run=${__data.fields.Run:percentencode}&var-run=$__all&var-stage=$__all"
                   }
                 ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/Participant key|Cluster|Campaign|Run/"
+            },
+            "properties": [
+              {
+                "id": "custom.hidden",
+                "value": true
               }
             ]
           }
@@ -166,12 +178,25 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "max by (namespace,node,profile,suite,phase,stage,stage_index,stage_total) (project_signal_fleet_node_certification_status{cluster=~\"$cluster\",node=~\"$node\"})",
+          "expr": "max by (participant_key,cluster,namespace,node,profile,suite,phase,stage,stage_index,stage_total) (label_join(project_signal_fleet_node_certification_status{cluster=~\"$cluster\",node=~\"$node\"}, \"participant_key\", \"/\", \"cluster\", \"namespace\", \"node\"))",
           "format": "table",
           "instant": true,
           "legendFormat": "",
           "range": false,
           "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "editorMode": "code",
+          "expr": "max by (participant_key,run,campaign) (label_join((project_signal_fleet_certification_run_participant_info{cluster=~\"$cluster\",node=~\"$node\"} unless on (cluster,namespace,run,run_uid,profile,suite) project_signal_fleet_certification_run_finished_timestamp_seconds{cluster=~\"$cluster\"}) and on (cluster,namespace,campaign,node) project_signal_certification_campaign_info{cluster=~\"$cluster\",node=~\"$node\",phase=\"Running\"}, \"participant_key\", \"/\", \"cluster\", \"namespace\", \"node\"))",
+          "format": "table",
+          "instant": true,
+          "legendFormat": "",
+          "range": false,
+          "refId": "B"
         }
       ],
       "title": "Node certification matrix",
@@ -183,31 +208,45 @@
           }
         },
         {
+          "id": "joinByField",
+          "options": {
+            "byField": "participant_key",
+            "mode": "outer"
+          }
+        },
+        {
           "id": "organize",
           "options": {
             "excludeByName": {
               "Time": true,
               "Value": true,
               "__name__": true,
-              "cluster": true,
               "instance": true,
               "job": true
             },
             "indexByName": {
+              "campaign": 10,
+              "cluster": 8,
               "namespace": 0,
               "node": 1,
               "phase": 5,
               "profile": 6,
+              "participant_key": 11,
+              "run": 9,
               "stage": 4,
               "stage_index": 2,
               "stage_total": 3,
               "suite": 7
             },
             "renameByName": {
+              "campaign": "Campaign",
+              "cluster": "Cluster",
               "namespace": "Namespace",
               "node": "Node",
               "phase": "Phase",
               "profile": "Profile",
+              "participant_key": "Participant key",
+              "run": "Run",
               "stage": "Current stage",
               "stage_index": "Stage",
               "stage_total": "Total",
@@ -1133,9 +1172,21 @@
                   {
                     "targetBlank": false,
                     "title": "Open active run details",
-                    "url": "/d/project-signal-node-certification/project-signal-node-certification-and-soak?orgId=1&var-datasource=project-signal-amw&var-cluster=${cluster:percentencode}&var-namespace=${__data.fields.Namespace:percentencode}&var-node=${__value.text:percentencode}&var-campaign=${__data.fields.Campaign:percentencode}&var-active_run=${__data.fields.Run:percentencode}&var-run=$__all&var-stage=$__all"
+                    "url": "/d/project-signal-node-certification/project-signal-node-certification-and-soak?orgId=1&var-datasource=project-signal-amw&var-cluster=${__data.fields.Cluster:percentencode}&var-namespace=${__data.fields.Namespace:percentencode}&var-node=${__value.text:percentencode}&var-campaign=${__data.fields.Campaign:percentencode}&var-active_run=${__data.fields.Run:percentencode}&var-run=$__all&var-stage=$__all"
                   }
                 ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Cluster"
+            },
+            "properties": [
+              {
+                "id": "custom.hidden",
+                "value": true
               }
             ]
           }
@@ -1168,7 +1219,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "max by (namespace,node,run,campaign,profile,suite) ((project_signal_fleet_certification_run_participant_info{cluster=~\"$cluster\",node=~\"$node\"} unless on (namespace,run,run_uid,profile,suite) project_signal_fleet_certification_run_finished_timestamp_seconds{cluster=~\"$cluster\"}) and on (namespace,campaign,node) project_signal_certification_campaign_info{cluster=~\"$cluster\",node=~\"$node\",phase=\"Running\"})",
+          "expr": "max by (cluster,namespace,node,run,campaign,profile,suite) ((project_signal_fleet_certification_run_participant_info{cluster=~\"$cluster\",node=~\"$node\"} unless on (cluster,namespace,run,run_uid,profile,suite) project_signal_fleet_certification_run_finished_timestamp_seconds{cluster=~\"$cluster\"}) and on (cluster,namespace,campaign,node) project_signal_certification_campaign_info{cluster=~\"$cluster\",node=~\"$node\",phase=\"Running\"})",
           "format": "table",
           "instant": true,
           "legendFormat": "",
@@ -1191,12 +1242,12 @@
               "Time": true,
               "Value": true,
               "__name__": true,
-              "cluster": true,
               "instance": true,
               "job": true
             },
             "indexByName": {
               "campaign": 3,
+              "cluster": 6,
               "namespace": 0,
               "node": 1,
               "profile": 4,
@@ -1205,6 +1256,7 @@
             },
             "renameByName": {
               "campaign": "Campaign",
+              "cluster": "Cluster",
               "namespace": "Namespace",
               "node": "Node",
               "profile": "Profile",
