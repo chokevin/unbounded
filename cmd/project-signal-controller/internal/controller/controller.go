@@ -5687,9 +5687,15 @@ func mergeResolvedQualificationFingerprint(
 	}
 
 	if len(current.VisibleDevices) > 0 &&
-		(!slices.Equal(current.VisibleDevices, observed.VisibleDevices) ||
-			!slices.Equal(current.CoveredDevices, observed.CoveredDevices)) {
-		return errors.New("device evidence disagrees across qualification stages")
+		!slices.Equal(current.VisibleDevices, observed.VisibleDevices) {
+		switch {
+		case deviceEvidenceSubset(observed.VisibleDevices, current.VisibleDevices):
+		case deviceEvidenceSubset(current.VisibleDevices, observed.VisibleDevices):
+			current.VisibleDevices = append([]string(nil), observed.VisibleDevices...)
+			current.CoveredDevices = append([]string(nil), observed.CoveredDevices...)
+		default:
+			return errors.New("device evidence disagrees across qualification stages")
+		}
 	}
 
 	current.Start.DriverVersion = observed.Start.DriverVersion
@@ -5706,6 +5712,16 @@ func mergeResolvedQualificationFingerprint(
 	}
 
 	return nil
+}
+
+func deviceEvidenceSubset(subset, superset []string) bool {
+	for _, device := range subset {
+		if !slices.Contains(superset, device) {
+			return false
+		}
+	}
+
+	return true
 }
 
 func resolvedTestRunnerImage(driver signalv1.CertificationTestDriver) string {

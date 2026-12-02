@@ -1089,6 +1089,47 @@ func TestMergeResolvedQualificationFingerprintAllowsDifferentGPUInventoryDigest(
 	}
 }
 
+func TestMergeResolvedQualificationFingerprintAllowsStageDeviceSubset(t *testing.T) {
+	t.Parallel()
+
+	fullInventory := "sha256:" + strings.Repeat("1", 64)
+	subsetInventory := "sha256:" + strings.Repeat("2", 64)
+	fullDevices := []string{"gpu-index-0", "gpu-index-1"}
+	current := signalv1.ParticipantEvidenceIdentity{
+		Start: signalv1.NodeFingerprint{
+			DriverVersion:      "590.48.01",
+			GPUInventoryDigest: fullInventory,
+		},
+		End: signalv1.NodeFingerprint{
+			DriverVersion:      "590.48.01",
+			GPUInventoryDigest: fullInventory,
+		},
+		VisibleDevices: fullDevices,
+		CoveredDevices: fullDevices,
+	}
+	observed := signalv1.ParticipantEvidenceIdentity{
+		Start: signalv1.NodeFingerprint{
+			DriverVersion:      "590.48.01",
+			GPUInventoryDigest: subsetInventory,
+		},
+		End: signalv1.NodeFingerprint{
+			DriverVersion:      "590.48.01",
+			GPUInventoryDigest: subsetInventory,
+		},
+		VisibleDevices: []string{"gpu-index-0"},
+		CoveredDevices: []string{"gpu-index-0"},
+	}
+
+	if err := mergeResolvedQualificationFingerprint(&current, observed); err != nil {
+		t.Fatalf("mergeResolvedQualificationFingerprint() error = %v", err)
+	}
+
+	if !slices.Equal(current.VisibleDevices, fullDevices) ||
+		!slices.Equal(current.CoveredDevices, fullDevices) {
+		t.Fatalf("participant device evidence = %#v, want retained full-device evidence", current)
+	}
+}
+
 func TestMergeResolvedQualificationFingerprintRejectsDeviceIdentityDrift(t *testing.T) {
 	t.Parallel()
 
