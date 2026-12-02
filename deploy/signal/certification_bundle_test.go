@@ -1990,11 +1990,16 @@ func TestGrafanaNodeDashboardEscapesVariablesAndNamesCurrentStage(t *testing.T) 
 	var dashboard struct {
 		UID    string `json:"uid"`
 		Panels []struct {
-			Title   string `json:"title"`
-			Type    string `json:"type"`
-			Options struct {
+			Title       string `json:"title"`
+			Type        string `json:"type"`
+			Description string `json:"description"`
+			Options     struct {
 				TextMode string `json:"textMode"`
 			} `json:"options"`
+			Targets []struct {
+				Expression string `json:"expr"`
+				Legend     string `json:"legendFormat"`
+			} `json:"targets"`
 		} `json:"panels"`
 	}
 	if err := json.Unmarshal(content, &dashboard); err != nil {
@@ -2008,13 +2013,105 @@ func TestGrafanaNodeDashboardEscapesVariablesAndNamesCurrentStage(t *testing.T) 
 		if panel.Title != "Current stage" {
 			continue
 		}
-		if panel.Type != "stat" || panel.Options.TextMode != "name" {
+		if panel.Type != "stat" || panel.Options.TextMode != "name" ||
+			len(panel.Targets) != 1 ||
+			!strings.Contains(panel.Targets[0].Legend, "{{stage}}") {
 			t.Fatalf("current stage panel must render its semantic stage label: %#v", panel)
 		}
 
 		return
 	}
 	t.Fatal("current stage panel not found")
+}
+
+func TestGrafanaNodeDashboardDistinguishesActiveAndTerminalCampaignState(t *testing.T) {
+	t.Parallel()
+
+	content, err := os.ReadFile(
+		"observability/grafana/project-signal-node-certification.json",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var dashboard struct {
+		Panels []struct {
+			ID          int    `json:"id"`
+			Title       string `json:"title"`
+			Description string `json:"description"`
+			FieldConfig struct {
+				Defaults struct {
+					NoValue string `json:"noValue"`
+				} `json:"defaults"`
+			} `json:"fieldConfig"`
+			Targets []struct {
+				Expression string `json:"expr"`
+			} `json:"targets"`
+		} `json:"panels"`
+		Templating struct {
+			List []struct {
+				Name  string `json:"name"`
+				Label string `json:"label"`
+			} `json:"list"`
+		} `json:"templating"`
+	}
+	if err := json.Unmarshal(content, &dashboard); err != nil {
+		t.Fatal(err)
+	}
+
+	panels := make(map[int]struct {
+		Title       string
+		Description string
+		NoValue     string
+		Expression  string
+	})
+	for _, panel := range dashboard.Panels {
+		expression := ""
+		if len(panel.Targets) == 1 {
+			expression = panel.Targets[0].Expression
+		}
+		panels[panel.ID] = struct {
+			Title       string
+			Description string
+			NoValue     string
+			Expression  string
+		}{
+			Title:       panel.Title,
+			Description: panel.Description,
+			NoValue:     panel.FieldConfig.Defaults.NoValue,
+			Expression:  expression,
+		}
+	}
+
+	admission := panels[3]
+	if admission.Title != "Campaign admission window" ||
+		!strings.Contains(admission.NoValue, "Run may still be active") ||
+		strings.Contains(admission.Expression, "clamp_min") ||
+		!strings.HasSuffix(admission.Expression, " > 0") {
+		t.Fatalf("campaign admission panel can misreport an active Run: %#v", admission)
+	}
+
+	passRate := panels[302]
+	if passRate.Title != "Terminal Run pass rate" ||
+		!strings.Contains(passRate.NoValue, "active work is pending") ||
+		strings.Contains(passRate.Expression, "clamp_min") ||
+		!strings.Contains(passRate.Expression, " and (") {
+		t.Fatalf("pass-rate panel can report 0%% before a terminal Run: %#v", passRate)
+	}
+
+	history := panels[14]
+	if history.Title != "Historical retained Run evidence" ||
+		!strings.Contains(history.Description, "does not describe or replace the Active Run") {
+		t.Fatalf("historical evidence is not isolated from active Run state: %#v", history)
+	}
+
+	labels := map[string]string{}
+	for _, variable := range dashboard.Templating.List {
+		labels[variable.Name] = variable.Label
+	}
+	if labels["run"] != "Historical retained Run" {
+		t.Fatalf("retained Run selector is not explicitly historical: %#v", labels)
+	}
 }
 
 func writeExecutable(t *testing.T, path, content string) {

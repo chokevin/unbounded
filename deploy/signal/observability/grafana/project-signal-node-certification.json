@@ -28,7 +28,7 @@
           "showLineNumbers": false,
           "showMiniMap": false
         },
-        "content": "## One node, three answers\n\n- **Selected node state**: how the node is doing right now.\n- **Current Run verdicts**: which R01-R21 checks passed or failed in the active execution.\n- **24-hour soak summary**: whether repeated Runs over the campaign are succeeding, failing, or still in progress.\n\nSelect exactly one **Node**. The **Active Run** selector drives live R01-R21 verdicts. The **Node soak campaign** selector drives the soak summary. The **Retained Run** selector drives immutable measurement evidence.",
+        "content": "## One node, three answers\n\n- **Selected node state**: how the node is doing right now.\n- **Current Run verdicts**: which R01-R21 checks passed, failed, remain inconclusive, or are pending in the active execution.\n- **Campaign status**: whether the campaign is admitting Runs and whether any Runs have reached a terminal verdict.\n\nSelect exactly one **Node**. The **Active Run** selector drives live R01-R21 verdicts. The **Node campaign** selector drives campaign state and terminal Run outcomes. The **Historical retained Run** selector drives immutable measurements and never substitutes for the Active Run.",
         "mode": "markdown"
       },
       "pluginVersion": "11.0.0",
@@ -270,7 +270,7 @@
           "editorMode": "code",
           "expr": "sum by (stage, stage_index, stage_total) (project_signal_node_certification_status{cluster=~\"${cluster}\", namespace=~\"${namespace}\", node=~\"${node}\", status=\"certifying\", stage=~\"${stage}\"})",
           "instant": true,
-          "legendFormat": "{{stage_index}}/{{stage_total}} · {{stage}}",
+          "legendFormat": "{{stage_index}}/{{stage_total}} \u00b7 {{stage}}",
           "range": false,
           "refId": "A"
         }
@@ -415,7 +415,7 @@
           "editorMode": "code",
           "expr": "max by (stage, verdict) (project_signal_fleet_certification_live_stage_verdict{cluster=~\"${cluster}\", namespace=~\"${namespace}\", run=~\"${active_run}\", stage=~\"r01-hardware-preflight|r02-gpu-identity|r03-gpu-identity-mpi|r04-gpu-full-node|r05-gpu-full-node-mpi|r06-gpu-health\"})",
           "instant": false,
-          "legendFormat": "{{stage}} · {{verdict}}",
+          "legendFormat": "{{stage}} \u00b7 {{verdict}}",
           "range": true,
           "refId": "A"
         }
@@ -547,7 +547,7 @@
           "editorMode": "code",
           "expr": "max by (stage, verdict) (project_signal_fleet_certification_live_stage_verdict{cluster=~\"${cluster}\", namespace=~\"${namespace}\", run=~\"${active_run}\", stage=~\"r07-gpu-gemm-bf16|r08-gpu-gemm-fp8|r09-softmax-determinism\"})",
           "instant": false,
-          "legendFormat": "{{stage}} · {{verdict}}",
+          "legendFormat": "{{stage}} \u00b7 {{verdict}}",
           "range": true,
           "refId": "A"
         }
@@ -679,7 +679,7 @@
           "editorMode": "code",
           "expr": "max by (stage, verdict) (project_signal_fleet_certification_live_stage_verdict{cluster=~\"${cluster}\", namespace=~\"${namespace}\", run=~\"${active_run}\", stage=~\"r10-nvbandwidth|r11-nccl-nvlink|r12-nccl-backend\"})",
           "instant": false,
-          "legendFormat": "{{stage}} · {{verdict}}",
+          "legendFormat": "{{stage}} \u00b7 {{verdict}}",
           "range": true,
           "refId": "A"
         }
@@ -811,7 +811,7 @@
           "editorMode": "code",
           "expr": "max by (stage, verdict) (project_signal_fleet_certification_live_stage_verdict{cluster=~\"${cluster}\", namespace=~\"${namespace}\", run=~\"${active_run}\", stage=~\"r13-cpu-stream|r14-fio-storage|r17-scratch-contract\"})",
           "instant": false,
-          "legendFormat": "{{stage}} · {{verdict}}",
+          "legendFormat": "{{stage}} \u00b7 {{verdict}}",
           "range": true,
           "refId": "A"
         }
@@ -943,7 +943,7 @@
           "editorMode": "code",
           "expr": "max by (stage, verdict) (project_signal_fleet_certification_live_stage_verdict{cluster=~\"${cluster}\", namespace=~\"${namespace}\", run=~\"${active_run}\", stage=~\"r15-gpu-burn|r16-gpu-one-device|r18-dcgm-telemetry|r21-hbm-correctness\"})",
           "instant": false,
-          "legendFormat": "{{stage}} · {{verdict}}",
+          "legendFormat": "{{stage}} \u00b7 {{verdict}}",
           "range": true,
           "refId": "A"
         }
@@ -1075,7 +1075,7 @@
           "editorMode": "code",
           "expr": "max by (stage, verdict) (project_signal_fleet_certification_live_stage_verdict{cluster=~\"${cluster}\", namespace=~\"${namespace}\", run=~\"${active_run}\", stage=~\"r19-qwen38-flash-vllm|r20-deepseek-v41-flash-vllm\"})",
           "instant": false,
-          "legendFormat": "{{stage}} · {{verdict}}",
+          "legendFormat": "{{stage}} \u00b7 {{verdict}}",
           "range": true,
           "refId": "A"
         }
@@ -1093,7 +1093,7 @@
       },
       "id": 305,
       "panels": [],
-      "title": "2. Selected node - 24-hour soak",
+      "title": "2. Selected node - campaign status",
       "type": "row"
     },
     {
@@ -1101,7 +1101,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Current phase of the selected node's 24-hour certification campaign.",
+      "description": "Current campaign phase for the selected node. Running means campaign-owned work is active or still reconciling; it is not a terminal verdict.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -1149,7 +1149,7 @@
           "refId": "A"
         }
       ],
-      "title": "Soak campaign state",
+      "title": "Campaign state",
       "type": "stat"
     },
     {
@@ -1157,7 +1157,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Seconds until the selected 24-hour campaign stops admitting new Runs. No campaign means no campaign series matches the selected node.",
+      "description": "Seconds while the selected campaign may admit another Run. When the one-shot admission window is closed, this panel is empty even if its admitted Run is still active.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -1166,7 +1166,7 @@
           },
           "decimals": 0,
           "mappings": [],
-          "noValue": "No campaign",
+          "noValue": "Admission closed; Run may still be active",
           "unit": "s"
         },
         "overrides": []
@@ -1198,14 +1198,14 @@
       "targets": [
         {
           "editorMode": "code",
-          "expr": "clamp_min(min(project_signal_certification_campaign_deadline_timestamp_seconds{cluster=~\"${cluster}\", namespace=~\"${namespace}\", campaign=~\"${campaign}\"}) - time(), 0)",
+          "expr": "min(project_signal_certification_campaign_deadline_timestamp_seconds{cluster=~\"${cluster}\", namespace=~\"${namespace}\", campaign=~\"${campaign}\"}) - time() > 0",
           "instant": true,
-          "legendFormat": "Earliest deadline",
+          "legendFormat": "Admission seconds remaining",
           "range": false,
           "refId": "A"
         }
       ],
-      "title": "Soak time remaining",
+      "title": "Campaign admission window",
       "type": "stat"
     },
     {
@@ -1213,7 +1213,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "All persisted Run outcomes for the selected node's campaign. This is the primary summary of how the 24-hour soak performed.",
+      "description": "Current and terminal Run counts for the selected campaign. A started Run is active work, not a failure or a completed result.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -1309,7 +1309,7 @@
           "refId": "A"
         }
       ],
-      "title": "Soak Run outcomes",
+      "title": "Campaign Run outcomes",
       "type": "bargauge"
     },
     {
@@ -1317,7 +1317,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Succeeded Runs divided by all terminal Runs in the selected campaign. A campaign can still be running while this rate evolves.",
+      "description": "Succeeded Runs divided by terminal Runs only. No value means no Run has reached a terminal verdict; an active Run is not reported as 0%.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -1325,7 +1325,7 @@
           },
           "decimals": 1,
           "mappings": [],
-          "noValue": "No completed Runs",
+          "noValue": "No terminal Runs; active work is pending",
           "unit": "percent",
           "thresholds": {
             "mode": "absolute",
@@ -1374,14 +1374,14 @@
       "targets": [
         {
           "editorMode": "code",
-          "expr": "100 * sum(project_signal_certification_campaign_runs{cluster=~\"${cluster}\", namespace=~\"${namespace}\", campaign=~\"${campaign}\", outcome=~\"Succeeded|succeeded\"}) / clamp_min(sum(project_signal_certification_campaign_runs{cluster=~\"${cluster}\", namespace=~\"${namespace}\", campaign=~\"${campaign}\", outcome=~\"Succeeded|succeeded|Failed|failed|Inconclusive|inconclusive|Canceled|canceled\"}), 1)",
+          "expr": "(100 * sum(project_signal_certification_campaign_runs{cluster=~\"${cluster}\", namespace=~\"${namespace}\", campaign=~\"${campaign}\", outcome=~\"Succeeded|succeeded\"}) / sum(project_signal_certification_campaign_runs{cluster=~\"${cluster}\", namespace=~\"${namespace}\", campaign=~\"${campaign}\", outcome=~\"Succeeded|succeeded|Failed|failed|Inconclusive|inconclusive|Canceled|canceled\"})) and (sum(project_signal_certification_campaign_runs{cluster=~\"${cluster}\", namespace=~\"${namespace}\", campaign=~\"${campaign}\", outcome=~\"Succeeded|succeeded|Failed|failed|Inconclusive|inconclusive|Canceled|canceled\"}) > 0)",
           "instant": true,
-          "legendFormat": "Pass rate",
+          "legendFormat": "Terminal pass rate",
           "range": false,
           "refId": "A"
         }
       ],
-      "title": "Soak Run pass rate",
+      "title": "Terminal Run pass rate",
       "type": "stat"
     },
     {
@@ -1389,7 +1389,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "All terminal Runs retained for the selected node. Leave Retained Run on All to compare the node's Run history, or select one Run to inspect its immutable measurements below.",
+      "description": "Terminal Runs retained for the selected node. This table is historical immutable evidence selected by Historical retained Run; it does not describe or replace the Active Run.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -1447,7 +1447,7 @@
           "format": "table"
         }
       ],
-      "title": "Retained Run evidence",
+      "title": "Historical retained Run evidence",
       "transformations": [
         {
           "id": "labelsToFields",
@@ -1503,7 +1503,7 @@
       },
       "id": 102,
       "panels": [],
-      "title": "Selected retained Run - immutable measurements",
+      "title": "Historical retained Run - immutable measurements (not Active Run)",
       "type": "row"
     },
     {
@@ -1588,7 +1588,7 @@
           "editorMode": "code",
           "expr": "project_signal_fleet_certification_measurement{cluster=~\"${cluster}\", namespace=~\"${namespace}\", run=~\"${run}\", stage=~\"r19-qwen38-flash-vllm|r20-deepseek-v41-flash-vllm\", metric_id=\"outputTokensPerSecond\"}",
           "instant": false,
-          "legendFormat": "{{run}} · {{stage}}",
+          "legendFormat": "{{run}} \u00b7 {{stage}}",
           "range": true,
           "refId": "A"
         }
@@ -1678,7 +1678,7 @@
           "editorMode": "code",
           "expr": "project_signal_fleet_certification_measurement{cluster=~\"${cluster}\", namespace=~\"${namespace}\", run=~\"${run}\", stage=~\"r19-qwen38-flash-vllm|r20-deepseek-v41-flash-vllm\", metric_id=\"timeToFirstToken\"}",
           "instant": false,
-          "legendFormat": "{{run}} · {{stage}}",
+          "legendFormat": "{{run}} \u00b7 {{stage}}",
           "range": true,
           "refId": "A"
         }
@@ -1768,7 +1768,7 @@
           "editorMode": "code",
           "expr": "project_signal_fleet_certification_r07_assertion_decimal{cluster=~\"${cluster}\", namespace=~\"${namespace}\", run=~\"${run}\"}",
           "instant": false,
-          "legendFormat": "{{run}} · {{assertion}}",
+          "legendFormat": "{{run}} \u00b7 {{assertion}}",
           "range": true,
           "refId": "A"
         }
@@ -1888,7 +1888,7 @@
         "definition": "label_values(project_signal_certification_campaign_info{cluster=~\"${cluster}\", namespace=~\"${namespace}\", node=~\"${node}\"}, campaign)",
         "hide": 0,
         "includeAll": true,
-        "label": "Node soak campaign",
+        "label": "Node campaign",
         "multi": true,
         "name": "campaign",
         "options": [],
@@ -1937,7 +1937,7 @@
         "definition": "query_result(sort_desc(max by (run) ((project_signal_fleet_certification_run_finished_timestamp_seconds{cluster=~\"${cluster}\", namespace=~\"${namespace}\"} > 0) * on (namespace, run, run_uid, profile, suite) group_left (node, campaign) project_signal_fleet_certification_run_participant_info{cluster=~\"${cluster}\", namespace=~\"${namespace}\", node=~\"${node}\", campaign=~\"${campaign}\"})))",
         "hide": 0,
         "includeAll": true,
-        "label": "Retained Run",
+        "label": "Historical retained Run",
         "multi": true,
         "name": "run",
         "options": [],
