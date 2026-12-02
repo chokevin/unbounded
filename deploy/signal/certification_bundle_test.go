@@ -1886,6 +1886,119 @@ func TestGrafanaRemoteWritePanelIgnoresTransientBatches(t *testing.T) {
 	t.Fatal("remote-write persistent backlog panel not found")
 }
 
+func TestGrafanaProviderDashboardRendersInViewMode(t *testing.T) {
+	t.Parallel()
+
+	content, err := os.ReadFile(
+		"observability/grafana/project-signal-provider-certification.json",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var dashboard struct {
+		Editable bool              `json:"editable"`
+		Panels   []json.RawMessage `json:"panels"`
+	}
+	if err := json.Unmarshal(content, &dashboard); err != nil {
+		t.Fatal(err)
+	}
+	if !dashboard.Editable {
+		t.Fatal("provider dashboard must remain editable so Managed Grafana initializes panels in view mode")
+	}
+	if len(dashboard.Panels) == 0 {
+		t.Fatal("provider dashboard must contain visible panels")
+	}
+}
+
+func TestGrafanaProviderDashboardLinksEncodeVariables(t *testing.T) {
+	t.Parallel()
+
+	content, err := os.ReadFile(
+		"observability/grafana/project-signal-provider-certification.json",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	text := string(content)
+	if strings.Contains(text, "var-cluster=${cluster}&") {
+		t.Fatal("provider dashboard links must percent-encode regex all-values such as .+")
+	}
+	if strings.Contains(text, "var-active_run=&") {
+		t.Fatal("provider dashboard links must not force an empty Active Run")
+	}
+
+	for _, interpolation := range []string{
+		"${cluster:percentencode}",
+		"${__data.fields.Namespace:percentencode}",
+		"${__value.text:percentencode}",
+		"${__data.fields.Run:percentencode}",
+	} {
+		if !strings.Contains(text, interpolation) {
+			t.Fatalf("provider dashboard links do not safely encode %q", interpolation)
+		}
+	}
+}
+
+func TestGrafanaNodeDashboardEscapesVariablesAndNamesCurrentStage(t *testing.T) {
+	t.Parallel()
+
+	content, err := os.ReadFile(
+		"observability/grafana/project-signal-node-certification.json",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	text := string(content)
+	if strings.Contains(text, ":regex}") {
+		t.Fatal("node dashboard must let the Prometheus datasource escape variable values")
+	}
+	for _, variable := range []string{
+		"cluster",
+		"namespace",
+		"node",
+		"campaign",
+		"active_run",
+		"run",
+		"stage",
+	} {
+		if !strings.Contains(text, "${"+variable+"}") {
+			t.Fatalf("node dashboard does not use datasource interpolation for %q", variable)
+		}
+	}
+
+	var dashboard struct {
+		UID    string `json:"uid"`
+		Panels []struct {
+			Title   string `json:"title"`
+			Type    string `json:"type"`
+			Options struct {
+				TextMode string `json:"textMode"`
+			} `json:"options"`
+		} `json:"panels"`
+	}
+	if err := json.Unmarshal(content, &dashboard); err != nil {
+		t.Fatal(err)
+	}
+	if dashboard.UID != "project-signal-node-certification" || len(dashboard.Panels) == 0 {
+		t.Fatalf("node dashboard identity = %#v", dashboard)
+	}
+
+	for _, panel := range dashboard.Panels {
+		if panel.Title != "Current stage" {
+			continue
+		}
+		if panel.Type != "stat" || panel.Options.TextMode != "name" {
+			t.Fatalf("current stage panel must render its semantic stage label: %#v", panel)
+		}
+
+		return
+	}
+	t.Fatal("current stage panel not found")
+}
+
 func writeExecutable(t *testing.T, path, content string) {
 	t.Helper()
 

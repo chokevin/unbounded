@@ -168,6 +168,13 @@ Secret references, and dashboard assignment. Start the metrics overlay from
 `deploy/signal/observability/overlay.example/`; never commit live values to
 this repository.
 
+The portable fleet dashboard is
+`deploy/signal/observability/grafana/project-signal-provider-certification.json`.
+Its node-detail links open
+`deploy/signal/observability/grafana/project-signal-node-certification.json`.
+Import both dashboards into the same Grafana instance and bind them to the
+same Prometheus datasource.
+
 ## CertificationSuite contract
 
 A phase-based Suite is an ordered execution plan:

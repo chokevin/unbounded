@@ -26,7 +26,7 @@
   "annotations": {
     "list": []
   },
-  "editable": false,
+  "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
   "id": null,
@@ -140,7 +140,7 @@
                   {
                     "targetBlank": false,
                     "title": "Open node certification details",
-                    "url": "/d/project-signal-node-certification/project-signal-node-certification-and-soak?orgId=1&var-datasource=project-signal-amw&var-cluster=${cluster}&var-namespace=${__data.fields.Namespace}&var-node=${__value.text}&var-campaign=$__all&var-active_run=&var-run=$__all&var-stage=$__all"
+                    "url": "/d/project-signal-node-certification/project-signal-node-certification-and-soak?orgId=1&var-datasource=project-signal-amw&var-cluster=${cluster:percentencode}&var-namespace=${__data.fields.Namespace:percentencode}&var-node=${__value.text:percentencode}&var-campaign=$__all&var-run=$__all&var-stage=$__all"
                   }
                 ]
               }
@@ -1133,7 +1133,7 @@
                   {
                     "targetBlank": false,
                     "title": "Open active run details",
-                    "url": "/d/project-signal-node-certification/project-signal-node-certification-and-soak?orgId=1&var-datasource=project-signal-amw&var-cluster=${cluster}&var-namespace=${__data.fields.Namespace}&var-node=${__value.text}&var-campaign=${__data.fields.Campaign}&var-active_run=${__data.fields.Run}&var-run=$__all&var-stage=$__all"
+                    "url": "/d/project-signal-node-certification/project-signal-node-certification-and-soak?orgId=1&var-datasource=project-signal-amw&var-cluster=${cluster:percentencode}&var-namespace=${__data.fields.Namespace:percentencode}&var-node=${__value.text:percentencode}&var-campaign=${__data.fields.Campaign:percentencode}&var-active_run=${__data.fields.Run:percentencode}&var-run=$__all&var-stage=$__all"
                   }
                 ]
               }
