@@ -1992,8 +1992,9 @@ func TestGrafanaNodeDashboardUsesFleetStatusAndNamesCurrentStage(t *testing.T) {
 	}
 
 	var dashboard struct {
-		UID    string `json:"uid"`
-		Panels []struct {
+		UID     string `json:"uid"`
+		Refresh string `json:"refresh"`
+		Panels  []struct {
 			ID          int    `json:"id"`
 			Title       string `json:"title"`
 			Type        string `json:"type"`
@@ -2012,6 +2013,9 @@ func TestGrafanaNodeDashboardUsesFleetStatusAndNamesCurrentStage(t *testing.T) {
 	}
 	if dashboard.UID != "project-signal-node-certification" || len(dashboard.Panels) == 0 {
 		t.Fatalf("node dashboard identity = %#v", dashboard)
+	}
+	if dashboard.Refresh != "30s" {
+		t.Fatalf("node dashboard refresh = %q, want supported 30s interval", dashboard.Refresh)
 	}
 
 	requiredRegexVariables := map[int][]string{
