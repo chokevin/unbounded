@@ -257,7 +257,7 @@ spec:
 	)
 }
 
-func TestCompileFileWithBindingsAndInputsOverridesStageParameters(t *testing.T) {
+func TestCompileFileWithBindingsAndInputsMergesEnvironmentJSON(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
@@ -303,7 +303,7 @@ spec:
         - name: environmentJson
           value:
             type: String
-            stringValue: '{"duration":"short"}'
+            stringValue: '{"HOST_SYSFS_ROOT":"/host/sys","duration":"short"}'
         schedule:
           mode: RunOnce
           invocationTimeout: 5m
@@ -351,7 +351,7 @@ spec:
 	require.Len(t, suite.Spec.Phases[0].Stages[0].Parameters, 1)
 	require.Equal(
 		t,
-		`{"duration":"long"}`,
+		`{"HOST_SYSFS_ROOT":"/host/sys","duration":"long"}`,
 		*suite.Spec.Phases[0].Stages[0].Parameters[0].Value.StringValue,
 	)
 
@@ -386,6 +386,20 @@ spec:
 `), 0o600))
 	_, err = CompileFileWithBindingsAndInputs(planPath, bindingsPath, inputsPath)
 	require.ErrorContains(t, err, `input parameter "environmentJson" is duplicated`)
+}
+
+func TestValidateStageParametersRejectsMissingRequiredBinding(t *testing.T) {
+	t.Parallel()
+
+	err := validateStageParameters(
+		[]signalv1alpha1.TestParameterDefinition{{
+			Name:     "environmentJson",
+			Type:     signalv1alpha1.TypedValueTypeString,
+			Required: true,
+		}},
+		nil,
+	)
+	require.EqualError(t, err, `required parameter "environmentJson" is not bound`)
 }
 
 func TestCompileFileWithBindingsRejectsMissingIdentityAndDependencyCycle(t *testing.T) {
