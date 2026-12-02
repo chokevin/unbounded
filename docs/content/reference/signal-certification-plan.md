@@ -178,8 +178,12 @@ kubectl apply -f certification-package.yaml
 ```
 
 Environment-specific values can remain outside the readable plan in a
-`CertificationPlanInputs` file. Inputs override same-named stage parameters
-and fail closed if they name a stage that is not in the plan:
+`CertificationPlanInputs` file. Inputs override same-named stage parameters.
+For `environmentJson`, object keys merge with the plan value so an overlay
+cannot silently discard canonical required inputs that it does not mention.
+Other parameter values replace the plan value. Rendering fails closed for
+undefined stages, unknown parameters, type mismatches, or missing required
+Test parameters:
 
 ```yaml
 apiVersion: signal.unbounded-cloud.io/v1alpha1

@@ -716,8 +716,10 @@ func compileSuite(
 	}
 
 	testNames := make(map[string]struct{}, len(plan.Spec.Tests))
+	testSources := make(map[string]CertificationTestSource, len(plan.Spec.Tests))
 	for index := range plan.Spec.Tests {
 		testNames[plan.Spec.Tests[index].Name] = struct{}{}
+		testSources[plan.Spec.Tests[index].Name] = plan.Spec.Tests[index]
 	}
 
 	for name := range bindings.Spec.Tests {
@@ -862,6 +864,17 @@ func compileSuite(
 				inputs.Spec.Stages[sourceStage.Name].Parameters,
 			)
 			if err != nil {
+				return signalv1alpha1.CertificationSuite{}, fmt.Errorf(
+					"spec.suite stage %q parameters: %w",
+					sourceStage.Name,
+					err,
+				)
+			}
+
+			if err := validateStageParameters(
+				testSources[sourceStage.Test].Parameters,
+				parameters,
+			); err != nil {
 				return signalv1alpha1.CertificationSuite{}, fmt.Errorf(
 					"spec.suite stage %q parameters: %w",
 					sourceStage.Name,
@@ -1034,9 +1047,24 @@ func mergeStageParameters(
 		}
 
 		overrideNames[override[index].Name] = struct{}{}
+	}
 
+	for index := range override {
 		if existing, exists := indexes[override[index].Name]; exists {
-			merged[existing] = override[index]
+			replacement := override[index]
+			if override[index].Name == "environmentJson" {
+				value, err := mergeEnvironmentJSON(
+					merged[existing].Value,
+					override[index].Value,
+				)
+				if err != nil {
+					return nil, err
+				}
+
+				replacement.Value = value
+			}
+
+			merged[existing] = replacement
 
 			continue
 		}
@@ -1053,6 +1081,111 @@ func mergeStageParameters(
 	}
 
 	return merged, nil
+}
+
+func mergeEnvironmentJSON(
+	base,
+	override signalv1alpha1.TypedValue,
+) (signalv1alpha1.TypedValue, error) {
+	if base.Type != signalv1alpha1.TypedValueTypeString ||
+		base.StringValue == nil ||
+		override.Type != signalv1alpha1.TypedValueTypeString ||
+		override.StringValue == nil {
+		return signalv1alpha1.TypedValue{}, errors.New(
+			`input parameter "environmentJson" must override a String value with a String value`,
+		)
+	}
+
+	baseEnvironment := map[string]json.RawMessage{}
+	if err := json.Unmarshal([]byte(*base.StringValue), &baseEnvironment); err != nil {
+		return signalv1alpha1.TypedValue{}, fmt.Errorf(
+			`parameter "environmentJson" base value must encode a JSON object: %w`,
+			err,
+		)
+	}
+	if baseEnvironment == nil {
+		return signalv1alpha1.TypedValue{}, errors.New(
+			`parameter "environmentJson" base value must encode a JSON object`,
+		)
+	}
+
+	overrideEnvironment := map[string]json.RawMessage{}
+	if err := json.Unmarshal([]byte(*override.StringValue), &overrideEnvironment); err != nil {
+		return signalv1alpha1.TypedValue{}, fmt.Errorf(
+			`input parameter "environmentJson" must encode a JSON object: %w`,
+			err,
+		)
+	}
+	if overrideEnvironment == nil {
+		return signalv1alpha1.TypedValue{}, errors.New(
+			`input parameter "environmentJson" must encode a JSON object`,
+		)
+	}
+
+	for name, value := range overrideEnvironment {
+		baseEnvironment[name] = value
+	}
+
+	encoded, err := json.Marshal(baseEnvironment)
+	if err != nil {
+		return signalv1alpha1.TypedValue{}, fmt.Errorf(
+			`encode merged "environmentJson": %w`,
+			err,
+		)
+	}
+
+	merged := string(encoded)
+
+	return signalv1alpha1.TypedValue{
+		Type:        signalv1alpha1.TypedValueTypeString,
+		StringValue: &merged,
+	}, nil
+}
+
+func validateStageParameters(
+	definitions []signalv1alpha1.TestParameterDefinition,
+	bindings []signalv1alpha1.StageParameterBinding,
+) error {
+	values := make(map[string]signalv1alpha1.TypedValue, len(bindings))
+	for index := range bindings {
+		values[bindings[index].Name] = bindings[index].Value
+	}
+
+	for index := range definitions {
+		definition := definitions[index]
+		value, exists := values[definition.Name]
+		if !exists {
+			if definition.Required && definition.Default == nil {
+				return fmt.Errorf("required parameter %q is not bound", definition.Name)
+			}
+
+			continue
+		}
+
+		if value.Type != definition.Type {
+			return fmt.Errorf(
+				"parameter %q type %q does not match test type %q",
+				definition.Name,
+				value.Type,
+				definition.Type,
+			)
+		}
+
+		delete(values, definition.Name)
+	}
+
+	if len(values) > 0 {
+		names := make([]string, 0, len(values))
+		for name := range values {
+			names = append(names, name)
+		}
+
+		sort.Strings(names)
+
+		return fmt.Errorf("unknown parameter bindings: %s", strings.Join(names, ", "))
+	}
+
+	return nil
 }
 
 func validateTestBinding(

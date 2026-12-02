@@ -85,6 +85,11 @@ spec:
   tests:
   - name: script-check
     displayName: Script check
+    parameters:
+    - name: environmentJson
+      displayName: Execution environment
+      type: String
+      required: true
     artifact:
       path: check.sh
     driver:
