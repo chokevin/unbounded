@@ -1959,7 +1959,7 @@ func TestGrafanaProviderDashboardLinksEncodeVariables(t *testing.T) {
 	}
 }
 
-func TestGrafanaNodeDashboardEscapesVariablesAndNamesCurrentStage(t *testing.T) {
+func TestGrafanaNodeDashboardUsesFleetStatusAndNamesCurrentStage(t *testing.T) {
 	t.Parallel()
 
 	content, err := os.ReadFile(
@@ -1970,8 +1970,11 @@ func TestGrafanaNodeDashboardEscapesVariablesAndNamesCurrentStage(t *testing.T) 
 	}
 
 	text := string(content)
-	if strings.Contains(text, ":regex}") {
-		t.Fatal("node dashboard must let the Prometheus datasource escape variable values")
+	if strings.Contains(text, "project_signal_node_certification_status") {
+		t.Fatal("node dashboard must use the deployed fleet node certification status metric")
+	}
+	if !strings.Contains(text, "project_signal_fleet_node_certification_status") {
+		t.Fatal("node dashboard does not use the deployed fleet node certification status metric")
 	}
 	for _, variable := range []string{
 		"cluster",
@@ -1982,7 +1985,8 @@ func TestGrafanaNodeDashboardEscapesVariablesAndNamesCurrentStage(t *testing.T) 
 		"run",
 		"stage",
 	} {
-		if !strings.Contains(text, "${"+variable+"}") {
+		if !strings.Contains(text, "${"+variable+"}") &&
+			!strings.Contains(text, "${"+variable+":regex}") {
 			t.Fatalf("node dashboard does not use datasource interpolation for %q", variable)
 		}
 	}
@@ -1990,6 +1994,7 @@ func TestGrafanaNodeDashboardEscapesVariablesAndNamesCurrentStage(t *testing.T) 
 	var dashboard struct {
 		UID    string `json:"uid"`
 		Panels []struct {
+			ID          int    `json:"id"`
 			Title       string `json:"title"`
 			Type        string `json:"type"`
 			Description string `json:"description"`
@@ -2007,6 +2012,30 @@ func TestGrafanaNodeDashboardEscapesVariablesAndNamesCurrentStage(t *testing.T) 
 	}
 	if dashboard.UID != "project-signal-node-certification" || len(dashboard.Panels) == 0 {
 		t.Fatalf("node dashboard identity = %#v", dashboard)
+	}
+
+	requiredRegexVariables := map[int][]string{
+		3:   {"cluster", "namespace", "campaign"},
+		6:   {"cluster", "namespace", "node", "stage"},
+		302: {"cluster", "namespace", "campaign"},
+	}
+	for _, panel := range dashboard.Panels {
+		variables, ok := requiredRegexVariables[panel.ID]
+		if !ok {
+			continue
+		}
+		if len(panel.Targets) != 1 {
+			t.Fatalf("panel %d must have exactly one target: %#v", panel.ID, panel)
+		}
+		for _, variable := range variables {
+			if !strings.Contains(panel.Targets[0].Expression, "${"+variable+":regex}") {
+				t.Fatalf("panel %d must use explicit regex interpolation for %q: %s", panel.ID, variable, panel.Targets[0].Expression)
+			}
+		}
+		delete(requiredRegexVariables, panel.ID)
+	}
+	if len(requiredRegexVariables) != 0 {
+		t.Fatalf("missing regex-selector panels: %#v", requiredRegexVariables)
 	}
 
 	for _, panel := range dashboard.Panels {
