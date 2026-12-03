@@ -1323,6 +1323,13 @@ release_intent_lock() {
   INTENT_LOCK=""
 }
 
+validate_intent_namespace() {
+  local intent_namespace
+  intent_namespace="$(jq -r '.namespace // ""' "${INTENT_FILE}")"
+  [[ "${intent_namespace}" == "${namespace}" ]] ||
+    fail "persisted Run location namespace ${intent_namespace:-<missing>} does not match configured namespace ${namespace}; ownership remains locked"
+}
+
 validate_intent_identity() {
   local node_name="$1"
   local node_uid="$2"
@@ -1332,9 +1339,11 @@ validate_intent_identity() {
 
   controller_image="$(config_value '.spec.images.controller')"
   adapter_image="$(config_value '.spec.images.adapter')"
+  validate_intent_namespace
   jq -e \
     --arg context "${CONTEXT}" \
     --arg installation "${INSTALLATION}" \
+    --arg namespace "${namespace}" \
     --arg profile "${PROFILE_NAME}" \
     --arg profileUID "${profile_uid}" \
     --arg suite "${SUITE_NAME}" \
@@ -1347,6 +1356,7 @@ validate_intent_identity() {
       .version == 1 and
       .context == $context and
       .installation == $installation and
+      .namespace == $namespace and
       .profile.name == $profile and
       .profile.uid == $profileUID and
       .suite.name == $suite and
@@ -1378,7 +1388,7 @@ ensure_run_once_intent() {
   fi
 
   requested_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  seed="${CONTEXT}|${INSTALLATION}|${PROFILE_NAME}|${profile_uid}|${SUITE_NAME}|${suite_uid}|${node_uid}|${requested_at}"
+  seed="${CONTEXT}|${INSTALLATION}|${namespace}|${PROFILE_NAME}|${profile_uid}|${SUITE_NAME}|${suite_uid}|${node_uid}|${requested_at}"
   intent_id="run-once-$(printf '%s' "${seed}" | git hash-object --stdin | cut -c1-24)"
   controller_image="$(config_value '.spec.images.controller')"
   adapter_image="$(config_value '.spec.images.adapter')"
@@ -1389,6 +1399,7 @@ ensure_run_once_intent() {
       --arg requestedAt "${requested_at}" \
       --arg context "${CONTEXT}" \
       --arg installation "${INSTALLATION}" \
+      --arg namespace "${namespace}" \
       --arg profile "${PROFILE_NAME}" \
       --arg profileUID "${profile_uid}" \
       --arg suite "${SUITE_NAME}" \
@@ -1403,6 +1414,7 @@ ensure_run_once_intent() {
         requestedAt:$requestedAt,
         context:$context,
         installation:$installation,
+        namespace:$namespace,
         profile:{name:$profile,uid:$profileUID},
         suite:{name:$suite,uid:$suiteUID},
         participant:{nodeName:$node,nodeUID:$nodeUID},
@@ -1440,10 +1452,11 @@ persist_intent_run() {
 }
 
 discover_intent_run() {
-  local intent_id runs matches count run_name run_uid
+  local intent_id intent_namespace runs matches count run_name run_uid
 
   intent_id="$(jq -r '.intentID' "${INTENT_FILE}")"
-  runs="$(kube -n "${namespace}" get certificationruns -o json)"
+  intent_namespace="$(jq -r '.namespace' "${INTENT_FILE}")"
+  runs="$(kube -n "${intent_namespace}" get certificationruns -o json)"
   matches="$(
     jq -c \
       --arg intent "${intent_id}" \
@@ -1556,9 +1569,11 @@ intent_run_name() {
 }
 
 validate_intent_config() {
+  validate_intent_namespace
   jq -e \
     --arg context "${CONTEXT}" \
     --arg installation "${INSTALLATION}" \
+    --arg namespace "${namespace}" \
     --arg profile "${PROFILE_NAME}" \
     --arg suite "${SUITE_NAME}" \
     --arg sourceCommit "${SOURCE_COMMIT}" \
@@ -1566,6 +1581,7 @@ validate_intent_config() {
     --arg adapterImage "$(config_value '.spec.images.adapter')" '
       .context == $context and
       .installation == $installation and
+      .namespace == $namespace and
       .profile.name == $profile and
       .suite.name == $suite and
       .components.sourceCommit == $sourceCommit and
@@ -1576,14 +1592,17 @@ validate_intent_config() {
 }
 
 validated_intent_run_json() {
-  local run_name run_uid run_json
+  local intent_namespace run_name run_uid run_json
   [[ -f "${INTENT_FILE}" ]] || fail "certification intent does not exist: ${INTENT_FILE}"
   validate_intent_config
   run_name="$(jq -r '.runName // ""' "${INTENT_FILE}")"
   run_uid="$(jq -r '.runUID // ""' "${INTENT_FILE}")"
+  intent_namespace="$(jq -r '.namespace // ""' "${INTENT_FILE}")"
   [[ -n "${run_name}" && -n "${run_uid}" ]] ||
     fail "certification intent has no admitted Run identity; use resume"
-  run_json="$(kube -n "${namespace}" get certificationrun "${run_name}" -o json)"
+  if ! run_json="$(kube -n "${intent_namespace}" get certificationrun "${run_name}" -o json 2>&1)"; then
+    fail "cannot read persisted Run at ${intent_namespace}/${run_name}; ownership remains locked: ${run_json}"
+  fi
   jq -e \
     --arg runName "${run_name}" \
     --arg runUID "${run_uid}" \
@@ -1683,9 +1702,10 @@ report_run_once() {
 
 release_run_once() {
   preflight_config
-  local run_name run_uid run_json phase patch deadline
+  local intent_namespace run_name run_uid run_json phase patch deadline
   run_name="$(intent_run_name)"
   run_uid="$(jq -r '.runUID' "${INTENT_FILE}")"
+  intent_namespace="$(jq -r '.namespace' "${INTENT_FILE}")"
   run_json="$(validated_intent_run_json)"
   phase="$(jq -r '.status.phase // ""' <<<"${run_json}")"
   [[ "${phase}" =~ ^(Succeeded|Failed|Inconclusive|Canceled)$ ]] ||
@@ -1696,7 +1716,7 @@ release_run_once() {
       {op:"add",path:"/spec/release",value:true}
     ]'
   )"
-  kube -n "${namespace}" patch certificationrun "${run_name}" \
+  kube -n "${intent_namespace}" patch certificationrun "${run_name}" \
     --type=json -p "${patch}" >/dev/null
   deadline=$((SECONDS + 900))
   while ((SECONDS < deadline)); do

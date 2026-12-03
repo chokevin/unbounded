@@ -1009,6 +1009,7 @@ func TestProviderCertificationReportFailsClosedWithoutEvidence(t *testing.T) {
 	run := filepath.Join(work, "run.json")
 	if err := os.WriteFile(intent, []byte(`{
   "intentID":"run-once-aaaaaaaaaaaaaaaaaaaaaaaa",
+	  "namespace":"project-signal",
   "profile":{"name":"profile","uid":"profile-uid"},
   "suite":{"name":"suite","uid":"suite-uid"},
   "participant":{"nodeName":"worker","nodeUID":"node-uid"},
@@ -1103,6 +1104,7 @@ func TestProviderCertificationResolvesUncertainAdmissionByIntent(t *testing.T) {
 	runs := filepath.Join(work, "runs.json")
 	if err := os.WriteFile(intent, []byte(`{
   "intentID":"run-once-aaaaaaaaaaaaaaaaaaaaaaaa",
+	  "namespace":"project-signal",
   "profile":{"name":"profile","uid":"profile-uid"},
   "suite":{"name":"suite","uid":"suite-uid"},
   "participant":{"nodeUID":"node-uid"},
@@ -1140,6 +1142,7 @@ discover_intent_run >/dev/null
 
 	if err := os.WriteFile(intent, []byte(`{
   "intentID":"run-once-aaaaaaaaaaaaaaaaaaaaaaaa",
+	  "namespace":"project-signal",
   "profile":{"name":"profile","uid":"profile-uid"},
   "suite":{"name":"suite","uid":"suite-uid"},
   "participant":{"nodeUID":"node-uid"},
@@ -1241,6 +1244,7 @@ func TestProviderCertificationReleaseRejectsRecreatedRunName(t *testing.T) {
 	patchMarker := filepath.Join(work, "patched")
 	if err := os.WriteFile(intent, []byte(`{
   "intentID":"run-once-aaaaaaaaaaaaaaaaaaaaaaaa",
+	  "namespace":"project-signal",
   "profile":{"name":"profile","uid":"profile-uid"},
   "suite":{"name":"suite","uid":"suite-uid"},
   "participant":{"nodeName":"worker","nodeUID":"node-uid"},
@@ -1286,6 +1290,94 @@ release_run_once`,
 	}
 	if _, err := os.Stat(patchMarker); !os.IsNotExist(err) {
 		t.Fatal("release issued a patch before validating the persisted Run UID")
+	}
+}
+
+func TestProviderCertificationRunLocationFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	repoRoot, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(
+		repoRoot,
+		"hack/agent/skills/project-signal-provider-certification/scripts/project-signal-certification.sh",
+	)
+	work := t.TempDir()
+	intent := filepath.Join(work, "intent.json")
+	kubeMarker := filepath.Join(work, "kube-called")
+	writeIntent := func(namespace string) {
+		t.Helper()
+		content := fmt.Sprintf(`{
+  "context":"context-a",
+  "installation":"installation-a",
+  "namespace":%q,
+  "intentID":"run-once-aaaaaaaaaaaaaaaaaaaaaaaa",
+  "profile":{"name":"profile","uid":"profile-uid"},
+  "suite":{"name":"suite","uid":"suite-uid"},
+  "participant":{"nodeName":"worker","nodeUID":"node-uid"},
+  "components":{"sourceCommit":"%s","controllerImage":"controller@sha256:%s","adapterImage":"adapter@sha256:%s"},
+  "runName":"run-a",
+  "runUID":"run-uid"
+}`, namespace, strings.Repeat("a", 40), strings.Repeat("b", 64), strings.Repeat("c", 64))
+		if err := os.WriteFile(intent, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	command := func() ([]byte, error) {
+		cmd := exec.Command(
+			"bash",
+			"-c",
+			`set -euo pipefail
+PROJECT_SIGNAL_LIB_ONLY=true source "$1"
+INTENT_FILE="$2"
+KUBE_MARKER="$3"
+CONTEXT=context-a
+INSTALLATION=installation-a
+PROFILE_NAME=profile
+SUITE_NAME=suite
+SOURCE_COMMIT=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+config_value() {
+  case "$1" in
+    .spec.images.controller) printf 'controller@sha256:%064d\n' 0 | tr 0 b ;;
+    .spec.images.adapter) printf 'adapter@sha256:%064d\n' 0 | tr 0 c ;;
+  esac
+}
+kube() {
+  : >"${KUBE_MARKER}"
+  printf 'Error from server (NotFound): certificationruns.signal.unbounded-cloud.io "run-a" not found\n' >&2
+  return 1
+}
+validated_intent_run_json`,
+			"namespace-test",
+			script,
+			intent,
+			kubeMarker,
+		)
+		cmd.Dir = repoRoot
+		return cmd.CombinedOutput()
+	}
+
+	writeIntent("default")
+	output, err := command()
+	if err == nil {
+		t.Fatal("wrong persisted namespace was accepted")
+	}
+	if !strings.Contains(string(output), "namespace default does not match configured namespace project-signal") {
+		t.Fatalf("wrong namespace failure omitted the precise location:\n%s", output)
+	}
+	if _, err := os.Stat(kubeMarker); !os.IsNotExist(err) {
+		t.Fatal("wrong namespace reached the Kubernetes API")
+	}
+
+	writeIntent("project-signal")
+	output, err = command()
+	if err == nil {
+		t.Fatal("missing persisted Run was treated as safe")
+	}
+	if !strings.Contains(string(output), "cannot read persisted Run at project-signal/run-a; ownership remains locked") {
+		t.Fatalf("NotFound failure omitted the persisted Run location:\n%s", output)
 	}
 }
 
