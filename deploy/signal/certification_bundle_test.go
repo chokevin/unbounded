@@ -261,9 +261,9 @@ func TestProviderCertificationRunbookDocumentsCompleteLifecycle(t *testing.T) {
 		"spec.expectedGPUCount",
 		"spec.expectedGPUProductRegex",
 		"spec.certification.plan",
-		"spec.certification.smokeInputs",
 		"spec.certification.runInputs",
 		"spec.certification.profileName",
+		"spec.certification.intentFile",
 		"spec.observability.grafanaDomain",
 		"spec.observability.grafanaDatasourceUID",
 		"spec.observability.grafanaDashboardUID",
@@ -276,8 +276,11 @@ func TestProviderCertificationRunbookDocumentsCompleteLifecycle(t *testing.T) {
 		"spec.images.adapter",
 		"ACTION=preflight",
 		"ACTION=start",
-		"ACTION=restart",
+		"ACTION=run-once",
+		"ACTION=resume",
 		"ACTION=status",
+		"ACTION=report",
+		"ACTION=release",
 		"ACTION=closeout",
 		"ACTION=uninstall",
 		"status.isolation: none",
@@ -636,9 +639,9 @@ spec:
   expectedGPUProductRegex: "^NVIDIA B200$"
   certification:
     plan: %s
-    smokeInputs: %s
     runInputs: %s
     profileName: dynamic-provider-test
+    intentFile: %s
   observability:
     grafanaDomain: https://grafana.example.invalid
     grafanaDatasourceUID: prometheus-test
@@ -653,8 +656,8 @@ spec:
 `,
 		strings.Repeat("c", 40),
 		filepath.Join(repoRoot, "deploy/signal/certification/whole-node-24h/certification-plan.yaml"),
-		filepath.Join(repoRoot, "deploy/signal/certification/whole-node-24h/inputs-smoke.yaml"),
 		filepath.Join(repoRoot, "deploy/signal/certification/whole-node-24h/inputs-run.yaml"),
+		filepath.Join(tempDir, "intent.json"),
 		dashboardPath,
 		hex.EncodeToString(dashboardDigest[:]),
 		strings.Repeat("d", 64),
@@ -926,60 +929,33 @@ clean_node_markers`,
 	}
 }
 
-func TestProviderCertificationStopsFullCampaignAfterAdmission(t *testing.T) {
+func TestProviderCertificationUsesSingleNativeAdmission(t *testing.T) {
 	t.Parallel()
 
-	repoRoot, err := filepath.Abs("../..")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	patchPath := filepath.Join(t.TempDir(), "campaign-patch.txt")
-	script := filepath.Join(
-		repoRoot,
+	source, err := os.ReadFile(filepath.Join(
+		"..",
+		"..",
 		"hack/agent/skills/project-signal-provider-certification/scripts/project-signal-certification.sh",
-	)
-	command := exec.Command(
-		"bash",
-		"-c",
-		`set -euo pipefail
-PROJECT_SIGNAL_LIB_ONLY=true source "$1"
-EXPECTED_NODES=1
-INSTALLATION=provider-24h
-PATCH_OUTPUT="$2"
-kube() {
-  if [[ "$*" == "-n project-signal get certificationcampaigns -o json" ]]; then
-    cat <<'EOF'
-{"items":[{
-  "metadata":{"name":"campaign-a"},
-  "spec":{"policy":{"name":"project-signal-provider-24h-full"}},
-  "status":{"currentRun":{"name":"run-a"}}
-}]}
-EOF
-    return
-  fi
-  printf "%s" "$*" >"${PATCH_OUTPUT}"
-}
-stop_full_campaign_after_admission`,
-		"admission-test",
-		script,
-		patchPath,
-	)
-	command.Dir = repoRoot
-	output, err := command.CombinedOutput()
-	if err != nil {
-		t.Fatalf("stop full campaign after admission: %v\n%s", err, output)
-	}
-	if !strings.Contains(string(output), "admitted 1 Run") {
-		t.Fatalf("admission confirmation is missing:\n%s", output)
-	}
-
-	patch, err := os.ReadFile(patchPath)
+	))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(patch), `{"spec":{"stop":true}}`) {
-		t.Fatalf("campaign stop patch = %s", patch)
+
+	text := string(source)
+	if !strings.Contains(text, `"signal.unbounded-cloud.io/certification-request":$profile`) ||
+		!strings.Contains(text, `"signal.unbounded-cloud.io/operator-intent":$intent`) {
+		t.Fatal("run-once does not atomically request native Profile admission with its persisted intent")
+	}
+	if !strings.Contains(text, "ensure_run_once_intent") ||
+		!strings.Contains(text, "discover_intent_run") {
+		t.Fatal("run-once does not persist and resolve its exact admission intent")
+	}
+	if strings.Contains(text, "run_mode smoke\n      run_mode full") {
+		t.Fatal("start still launches separate smoke and full Runs")
+	}
+	if !strings.Contains(text, "elif $phase == \"Failed\" then \"Fail\"") ||
+		!strings.Contains(text, `else "Inconclusive"`) {
+		t.Fatal("terminal report does not fail closed for missing or non-passing evidence")
 	}
 }
 
@@ -1005,16 +981,180 @@ func TestProviderCertificationUsesConfiguredCertificationPlan(t *testing.T) {
 	if !strings.Contains(source, `for test_name in "${TEST_NAMES[@]}"`) {
 		t.Fatal("provider lifecycle does not approve every Test in the configured plan")
 	}
-	if !strings.Contains(source, `inputs="${SMOKE_INPUTS}"`) ||
-		!strings.Contains(source, `inputs="${RUN_INPUTS}"`) {
-		t.Fatal("provider lifecycle does not use the configured smoke and run inputs")
+	if !strings.Contains(source, `inputs="${RUN_INPUTS}"`) {
+		t.Fatal("provider lifecycle does not use the configured run inputs")
 	}
-	if !strings.Contains(source, "stopOnFailure:true") {
-		t.Fatal("provider lifecycle does not stop campaigns after a failed Run")
+	if !strings.Contains(source, `INTENT_FILE="$(resolve_config_path "${INTENT_FILE}")"`) {
+		t.Fatal("provider lifecycle does not persist intent in the operator workspace")
 	}
-	if !strings.Contains(source, "stop_full_campaign_after_admission") ||
-		!strings.Contains(source, `'{"spec":{"stop":true}}'`) {
-		t.Fatal("provider lifecycle does not stop the full campaign after first admission")
+	if !strings.Contains(source, `run-once | resume)`) ||
+		!strings.Contains(source, "request_run_once") {
+		t.Fatal("provider lifecycle does not expose idempotent run-once and resume actions")
+	}
+}
+
+func TestProviderCertificationReportFailsClosedWithoutEvidence(t *testing.T) {
+	t.Parallel()
+
+	repoRoot, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(
+		repoRoot,
+		"hack/agent/skills/project-signal-provider-certification/scripts/project-signal-certification.sh",
+	)
+	work := t.TempDir()
+	intent := filepath.Join(work, "intent.json")
+	run := filepath.Join(work, "run.json")
+	if err := os.WriteFile(intent, []byte(`{"runName":"run-a"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(run, []byte(`{
+  "status":{"phase":"Succeeded","checks":[{"verdict":"Passed"}],"evidence":{}}
+}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	command := exec.Command(
+		"bash",
+		"-c",
+		`set -euo pipefail
+PROJECT_SIGNAL_LIB_ONLY=true source "$1"
+INTENT_FILE="$2"
+RUN_JSON="$3"
+preflight_config() { :; }
+kube() { cat "${RUN_JSON}"; }
+report_run_once`,
+		"report-test",
+		script,
+		intent,
+		run,
+	)
+	command.Dir = repoRoot
+	output, err := command.CombinedOutput()
+	if err == nil {
+		t.Fatal("report accepted a Succeeded Run with missing evidence")
+	}
+	if !strings.Contains(string(output), `"verdict": "Inconclusive"`) {
+		t.Fatalf("report did not classify missing evidence as Inconclusive:\n%s", output)
+	}
+
+	if err := os.WriteFile(run, []byte(`{
+  "status":{
+    "phase":"Succeeded",
+    "checks":[{"verdict":"Passed"}],
+    "evidence":{"digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","identity":{"planDigest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}
+  }
+}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	command = exec.Command(
+		"bash",
+		"-c",
+		`set -euo pipefail
+PROJECT_SIGNAL_LIB_ONLY=true source "$1"
+INTENT_FILE="$2"
+RUN_JSON="$3"
+preflight_config() { :; }
+kube() { cat "${RUN_JSON}"; }
+report_run_once`,
+		"report-test",
+		script,
+		intent,
+		run,
+	)
+	command.Dir = repoRoot
+	output, err = command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("report rejected complete passing evidence: %v\n%s", err, output)
+	}
+	if !strings.Contains(string(output), `"verdict": "Pass"`) {
+		t.Fatalf("report did not classify complete evidence as Pass:\n%s", output)
+	}
+}
+
+func TestProviderCertificationResolvesUncertainAdmissionByIntent(t *testing.T) {
+	t.Parallel()
+
+	repoRoot, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(
+		repoRoot,
+		"hack/agent/skills/project-signal-provider-certification/scripts/project-signal-certification.sh",
+	)
+	work := t.TempDir()
+	intent := filepath.Join(work, "intent.json")
+	runs := filepath.Join(work, "runs.json")
+	if err := os.WriteFile(intent, []byte(`{
+  "intentID":"run-once-aaaaaaaaaaaaaaaaaaaaaaaa",
+  "profile":{"name":"profile"},
+  "suite":{"name":"suite"},
+  "participant":{"nodeUID":"node-uid"},
+  "runName":""
+}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := `{"metadata":{"name":"run-a","annotations":{"signal.unbounded-cloud.io/operator-intent":"run-once-aaaaaaaaaaaaaaaaaaaaaaaa"}},"spec":{"profile":{"name":"profile"},"suite":{"name":"suite"},"participants":[{"nodeUID":"node-uid"}]}}`
+	if err := os.WriteFile(runs, []byte(`{"items":[`+run+`]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	command := exec.Command(
+		"bash",
+		"-c",
+		`set -euo pipefail
+PROJECT_SIGNAL_LIB_ONLY=true source "$1"
+INTENT_FILE="$2"
+RUNS_JSON="$3"
+PROFILE_NAME=profile
+SUITE_NAME=suite
+kube() { cat "${RUNS_JSON}"; }
+discover_intent_run >/dev/null
+[[ "$(jq -r .runName "${INTENT_FILE}")" == run-a ]]`,
+		"intent-test",
+		script,
+		intent,
+		runs,
+	)
+	command.Dir = repoRoot
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("resolve uncertain admission: %v\n%s", err, output)
+	}
+
+	if err := os.WriteFile(intent, []byte(`{
+  "intentID":"run-once-aaaaaaaaaaaaaaaaaaaaaaaa",
+  "profile":{"name":"profile"},
+  "suite":{"name":"suite"},
+  "participant":{"nodeUID":"node-uid"},
+  "runName":""
+}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(runs, []byte(`{"items":[`+run+`,`+strings.Replace(run, "run-a", "run-b", 1)+`]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	command = exec.Command(
+		"bash",
+		"-c",
+		`set -euo pipefail
+PROJECT_SIGNAL_LIB_ONLY=true source "$1"
+INTENT_FILE="$2"
+RUNS_JSON="$3"
+PROFILE_NAME=profile
+SUITE_NAME=suite
+kube() { cat "${RUNS_JSON}"; }
+discover_intent_run`,
+		"intent-test",
+		script,
+		intent,
+		runs,
+	)
+	command.Dir = repoRoot
+	if output, err := command.CombinedOutput(); err == nil {
+		t.Fatalf("ambiguous intent unexpectedly resolved:\n%s", output)
 	}
 }
 

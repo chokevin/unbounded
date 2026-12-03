@@ -352,6 +352,35 @@ func TestClearOrphanedCampaignRequestFailsClosed(t *testing.T) {
 	}
 }
 
+func TestBindOperatorIntent(t *testing.T) {
+	t.Parallel()
+
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
+		Annotations: map[string]string{RunIntentAnnotation: "run-once-1234"},
+	}}
+	run := &signalv1.CertificationRun{ObjectMeta: metav1.ObjectMeta{
+		Annotations: map[string]string{},
+	}}
+
+	if err := bindOperatorIntent(node, run); err != nil {
+		t.Fatalf("bindOperatorIntent() error = %v", err)
+	}
+	if run.Annotations[RunIntentAnnotation] != "run-once-1234" {
+		t.Fatalf("operator intent = %q", run.Annotations[RunIntentAnnotation])
+	}
+
+	run.Spec.Campaign = &signalv1.CampaignRunIdentity{Name: "campaign"}
+	if err := bindOperatorIntent(node, run); err == nil {
+		t.Fatal("bindOperatorIntent() accepted a campaign request")
+	}
+
+	run.Spec.Campaign = nil
+	node.Annotations[RunIntentAnnotation] = strings.Repeat("x", 129)
+	if err := bindOperatorIntent(node, run); err == nil {
+		t.Fatal("bindOperatorIntent() accepted an oversized intent")
+	}
+}
+
 func TestBuildResolvedWorkflowOrdersPhasesAndConcurrentStages(t *testing.T) {
 	t.Parallel()
 

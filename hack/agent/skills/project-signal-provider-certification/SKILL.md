@@ -9,7 +9,7 @@ Use this skill to turn an active Unbounded cluster with labeled GPU Nodes into
 a Project Signal certification environment. Project Signal owns the
 controllers, Argo runtime, DCGM exporter, Prometheus base, execution, and
 cleanup. The user supplies one certification workspace containing the
-CertificationPlan, scripts, WorkflowTemplates, smoke and run inputs, Grafana
+CertificationPlan, scripts, WorkflowTemplates, approved run inputs, Grafana
 domain, and Prometheus remote-write overlay.
 
 For the complete operator-facing field reference, prerequisites,
@@ -25,8 +25,8 @@ The workflow is intentionally ordered:
    in the configured CertificationPlan.
 4. Install one central Prometheus collector and DCGM exporter.
 5. Prove controller, GPU, and remote-write metrics are healthy.
-6. Run a short smoke on every selected Node.
-7. Launch one 24-hour burn on every selected Node.
+6. Persist one operator intent before admission.
+7. Admit exactly one Run for the approved Suite and Profile.
 
 ## Configuration boundary
 
@@ -44,7 +44,8 @@ The deployment config includes:
 - expected GPU count and product;
 - bounded CPU, memory, storage, and sampling settings;
 - immutable controller and adapter images.
-- the user-owned CertificationPlan and smoke/run inputs; and
+- the user-owned CertificationPlan, run inputs, Profile name, and persisted
+  intent path; and
 - the Grafana domain and Prometheus remote-write overlay.
 
 The generated Kustomize overlay is based on
@@ -83,22 +84,21 @@ make signal-provider-certification ACTION=preflight CONFIG="$config"
 # Idempotent controller, catalog, and metrics installation.
 make signal-provider-certification ACTION=install CONFIG="$config"
 
-# Two-minute burn on every selected Node, then require every Run to pass.
-make signal-provider-certification ACTION=smoke CONFIG="$config"
+# Persist intent and admit exactly one Run. Repeating this command resumes it.
+make signal-provider-certification ACTION=run-once CONFIG="$config"
 
-# Launch one 24-hour burn on every selected Node.
-make signal-provider-certification ACTION=run CONFIG="$config"
-
-# Install, smoke, and launch the 24-hour run in one command.
+# Install and admit the same single Run in one command.
 make signal-provider-certification ACTION=start CONFIG="$config"
 
-# Show Campaign, Run, Workflow, Pod, and remote-write state.
+# Show or watch the exact persisted Run.
 make signal-provider-certification ACTION=status CONFIG="$config"
+make signal-provider-certification ACTION=watch CONFIG="$config"
 
-# Stop one exact Run, release its Nodes, verify cleanup, and preserve evidence.
-RUN=<exact-run-name> \
-EVIDENCE_DIR=/secure/path/reference-closeout \
-make signal-provider-certification ACTION=closeout CONFIG="$config"
+# Emit a terminal report. Missing evidence is Inconclusive, never Pass.
+make signal-provider-certification ACTION=report CONFIG="$config"
+
+# Release only resources owned by the exact terminal Run.
+make signal-provider-certification ACTION=release CONFIG="$config"
 
 # Cancel active Runs, release Nodes, and remove the complete Signal stack.
 make signal-provider-certification ACTION=uninstall CONFIG="$config"
@@ -109,15 +109,16 @@ Node population matching the provider selector. It stops before the 24-hour
 launch if any selected Node is not backed by exactly one Machine reporting
 `status.isolation: none`, is unhealthy, unschedulable, missing its provider
 label, does not expose the expected GPU inventory, or has an active Pod
-requesting GPUs; if the smoke fails; if
+requesting GPUs; if
 the cluster label is generic or mismatched; or if remote-write reports
 non-recoverable failures. Deliberate `write_relabel_configs` filtering is
 allowed; required controller and provider-attributed GPU series must still be
 present.
 
-The standalone `smoke`, `run`, and `status` actions require an existing
-installation. Use `install` first when running phases individually, or use
-`start` for the complete clean-cluster sequence.
+The standalone `run-once`, `resume`, `status`, `watch`, `report`, and `release`
+actions require an existing installation. `run-once` writes the intent before
+the Node request. A retry resolves the Run by that controller-copied intent, so
+a lost API response cannot create a duplicate admission.
 
 `closeout` preserves the installed controller, metrics, and dashboard. It
 captures the exact Run, Campaign, Workflows, Pods, participant Nodes, and

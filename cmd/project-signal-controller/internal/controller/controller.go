@@ -52,6 +52,7 @@ const (
 	RunSuiteLabel              = "signal.unbounded-cloud.io/suite"
 	RunTriggerAnnotation       = "signal.unbounded-cloud.io/trigger"
 	RunAdmissionAnnotation     = "signal.unbounded-cloud.io/admission"
+	RunIntentAnnotation        = "signal.unbounded-cloud.io/operator-intent"
 	RunStartIdentityAnnotation = "signal.unbounded-cloud.io/start-fingerprints"
 	CampaignRequestName        = "signal.unbounded-cloud.io/campaign"
 	CampaignRequestUID         = "signal.unbounded-cloud.io/campaign-uid"
@@ -946,6 +947,9 @@ func (r *AdmissionReconciler) admitNode(ctx context.Context, node *corev1.Node, 
 		run.Labels[RunCampaignUIDLabel] = string(campaignIdentity.UID)
 		run.Annotations[RunTriggerAnnotation] = "campaign"
 	}
+	if err := bindOperatorIntent(node, run); err != nil {
+		return err
+	}
 
 	if _, err := buildWorkflow(run); err != nil {
 		var deleteErr error
@@ -1003,6 +1007,23 @@ func (r *AdmissionReconciler) admitNode(ctx context.Context, node *corev1.Node, 
 	return nil
 }
 
+func bindOperatorIntent(node *corev1.Node, run *signalv1.CertificationRun) error {
+	intent := node.Annotations[RunIntentAnnotation]
+	if intent == "" {
+		return nil
+	}
+	if len(intent) > 128 {
+		return errors.New("operator intent exceeds 128 characters")
+	}
+	if run.Spec.Campaign != nil {
+		return errors.New("campaign admission must not carry an operator intent")
+	}
+
+	run.Annotations[RunIntentAnnotation] = intent
+
+	return nil
+}
+
 func (r *AdmissionReconciler) clearOrphanedCampaignRequest(
 	ctx context.Context,
 	node *corev1.Node,
@@ -1017,6 +1038,7 @@ func (r *AdmissionReconciler) clearOrphanedCampaignRequest(
 	delete(node.Annotations, CampaignRequestName)
 	delete(node.Annotations, CampaignRequestUID)
 	delete(node.Annotations, CampaignRequestSequence)
+	delete(node.Annotations, RunIntentAnnotation)
 
 	if err := r.Patch(ctx, node, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
 		return false, fmt.Errorf("clear orphaned campaign request: %w", err)
@@ -6655,6 +6677,7 @@ func (r *RunReconciler) clearRequest(ctx context.Context, run *signalv1.Certific
 	delete(node.Annotations, CampaignRequestName)
 	delete(node.Annotations, CampaignRequestUID)
 	delete(node.Annotations, CampaignRequestSequence)
+	delete(node.Annotations, RunIntentAnnotation)
 
 	return r.Patch(ctx, &node, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 }

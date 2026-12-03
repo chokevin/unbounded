@@ -1,15 +1,14 @@
 # Project Signal provider certification runbook
 
 This runbook takes an operator who is new to Project Signal from an active
-Unbounded cluster to a monitored 24-hour, eight-GPU-per-node certification
-campaign on exactly one worker. It uses one user-owned certification workspace
-and fails closed when
+Unbounded cluster to exactly one monitored certification Run on one approved
+eight-GPU worker. It uses one user-owned certification workspace and fails closed when
 the target capacity, immutable source, or metrics path is not ready.
 
 Unbounded owns the Machine identity and provider labels. Project Signal owns
 the controller, Argo integration, Prometheus and DCGM base, portable Grafana
 dashboard, validation gates, execution, and cleanup. The user supplies the
-CertificationPlan, scripts, WorkflowTemplates, smoke and run inputs, Grafana
+CertificationPlan, scripts, WorkflowTemplates, run inputs, Grafana
 resource assignments, Prometheus remote-write configuration, credentials, and
 evidence retention.
 
@@ -28,12 +27,13 @@ infrastructure identities, or completed deployment configuration.
    including its scripts and WorkflowTemplates.
 4. Install one central Prometheus collector and the pinned DCGM exporter.
 5. Prove controller, GPU, and remote-write metrics are healthy.
-6. Run a two-minute burn on the selected Node and require the Run to pass.
-7. Launch one 24-hour burn on the selected Node, wait for admission, and set
-   the Campaign's monotonic stop control so it cannot admit a second Run.
+6. Persist the approved context, Suite, Profile, participant identity, and
+   immutable component versions before admission.
+7. Request one native Profile admission on the selected Node and bind the
+   resulting Run to that intent.
 
-The workflow stops before the 24-hour campaign when any prerequisite, smoke
-Run, or required metric is unhealthy.
+The workflow stops before admission when any prerequisite or required metric
+is unhealthy. It does not create a Campaign or open a repeat-admission window.
 
 ## Prerequisites
 
@@ -73,7 +73,7 @@ The initializer refuses to overwrite an existing workspace. It copies:
 
 - `provider-certification.yaml`;
 - a complete example `certification/` definition containing the plan, script,
-  WorkflowTemplate, smoke inputs, and run inputs;
+  WorkflowTemplate and run inputs;
 - the version-matched metrics base; and
 - a Prometheus remote-write overlay template; and
 - the version-matched portable Grafana dashboard.
@@ -95,9 +95,9 @@ Replace every placeholder.
 | `spec.expectedGPUCount` | GPUs per selected worker | Must remain `8` |
 | `spec.expectedGPUProductRegex` | Anchored expression for the approved GPU product | Compare with selected Node inventory |
 | `spec.certification.plan` | User-owned CertificationPlan | Defines the scripts, WorkflowTemplates, Tests, Suite, and assertions |
-| `spec.certification.smokeInputs` | Inputs for the bounded smoke | Must keep the smoke short enough to gate the full run |
 | `spec.certification.runInputs` | Inputs for the full certification | Must define the approved qualification duration and workload shape |
 | `spec.certification.profileName` | Profile created for the selected workers | Must be a stable DNS label |
+| `spec.certification.intentFile` | Persisted run-once intent | Keep it with the private workspace; never delete it to retry |
 | `spec.observability.grafanaDomain` | Grafana HTTPS origin | Selected before installation; do not include a path |
 | `spec.observability.grafanaDatasourceUID` | Existing Prometheus datasource UID | Must identify the datasource used when importing the dashboard |
 | `spec.observability.grafanaDashboardUID` | Dashboard UID | Must equal the UID embedded in the dashboard artifact |
@@ -122,7 +122,7 @@ references scripts and WorkflowTemplate YAML relative to its `sourceRoot`; the
 lifecycle compiles and applies the resulting Test and WorkflowTemplate CRDs,
 then records approval for every exact Test generation and content digest.
 
-Set the smoke and full-run `CertificationPlanInputs` before preflight. The
+Set the run `CertificationPlanInputs` before preflight. The
 lifecycle does not invent environment-specific parameters.
 
 In the generated `metrics-overlay/`, set:
@@ -182,7 +182,7 @@ Common preflight and install failures:
 
 Read-only `status` does not require a clean checkout. Mutating actions do.
 
-## Install, smoke-test, and launch
+## Install and admit exactly one Run
 
 ```bash
 make signal-provider-certification \
@@ -190,30 +190,20 @@ make signal-provider-certification \
   CONFIG="$config"
 ```
 
-`start` is the normal clean-cluster path. Use individual actions only when
-diagnosing a phase:
+`start` is the normal clean-cluster path. Use individual actions when the
+runtime is already installed:
 
 ```bash
 make signal-provider-certification ACTION=install CONFIG="$config"
-make signal-provider-certification ACTION=smoke CONFIG="$config"
-make signal-provider-certification ACTION=run CONFIG="$config"
+make signal-provider-certification ACTION=run-once CONFIG="$config"
 ```
 
-Standalone `smoke`, `run`, and `status` require an existing installation.
-
-After committing a configuration or certification-definition change, restart
-the full campaign with a clean cancellation and release:
-
-```bash
-make signal-provider-certification ACTION=restart CONFIG="$config"
-```
-
-`restart` cancels and releases Runs owned by the current full-campaign policy,
-deletes that policy and its Campaigns, reruns preflight, and creates a fresh
-policy UID. CertificationCampaign and CertificationRun execution identity is
-immutable by design; do not patch their pinned plan or participant fields.
-Campaign policies use `stopOnFailure: true`, so a failed clean-room attempt is
-preserved for diagnosis instead of silently admitting another Run.
+`run-once` writes `intentFile` before it patches the native certification
+request and then waits for the controller-copied intent on the Run. Repeating
+`run-once`, or using `ACTION=resume`, resumes that exact Run after a lost API
+response. It fails on an identity mismatch or ambiguity and never requests a
+replacement Run. CertificationRun execution identity and terminal results are
+immutable; a failed or Inconclusive Run remains historical evidence.
 
 ## Monitor
 
@@ -225,8 +215,7 @@ make signal-provider-certification \
 
 The acceptance gate is:
 
-- every smoke Run passed and released;
-- one 24-hour Run is active on the selected Node;
+- the exact intent identifies one Run;
 - Signal owns each worker reservation and cordon;
 - each burn Pod requests all eight GPUs;
 - controller and GPU targets are up;
@@ -238,7 +227,20 @@ The acceptance gate is:
 Save exact commands and detailed logs in the protected evidence location. Shared
 evidence must use role-based terms and omit infrastructure identities.
 
-## Close out one Run without uninstalling Signal
+## Report and release the exact Run
+
+```bash
+make signal-provider-certification ACTION=watch CONFIG="$config"
+make signal-provider-certification ACTION=report CONFIG="$config"
+make signal-provider-certification ACTION=release CONFIG="$config"
+```
+
+`report` succeeds only for a terminal Succeeded Run with complete evidence and
+passing stage verdicts. Missing evidence is reported as Inconclusive, never
+Pass. `release` is allowed only after the Run is terminal and waits for
+`Released=True`; it does not delete the immutable Run or its result.
+
+## Diagnostic closeout
 
 To terminate one exact reference Run while preserving the controller, metrics,
 dashboard, and other Runs:

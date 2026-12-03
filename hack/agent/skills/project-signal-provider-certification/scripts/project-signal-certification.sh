@@ -20,14 +20,18 @@ usage() {
 Usage:
   project-signal-certification.sh preflight CONFIG
   project-signal-certification.sh install CONFIG
-  project-signal-certification.sh smoke CONFIG
-  project-signal-certification.sh run CONFIG
-  project-signal-certification.sh restart CONFIG
+  project-signal-certification.sh run-once CONFIG
+  project-signal-certification.sh resume CONFIG
   project-signal-certification.sh start CONFIG
   project-signal-certification.sh status CONFIG
+  project-signal-certification.sh watch CONFIG
+  project-signal-certification.sh report CONFIG
+  project-signal-certification.sh release CONFIG
   project-signal-certification.sh closeout CONFIG
   project-signal-certification.sh uninstall CONFIG
 
+run-once persists its intent before requesting admission. Repeating run-once or
+using resume continues that exact intent and never requests a second Run.
 The closeout action requires RUN and EVIDENCE_DIR in the environment.
 EOF
 }
@@ -208,6 +212,7 @@ load_config() {
   SMOKE_INPUTS="$(jq -r '.spec.certification.smokeInputs // ""' "${CONFIG_JSON}")"
   RUN_INPUTS="$(jq -r '.spec.certification.runInputs // ""' "${CONFIG_JSON}")"
   PROFILE_NAME="$(jq -r '.spec.certification.profileName // ""' "${CONFIG_JSON}")"
+  INTENT_FILE="$(jq -r '.spec.certification.intentFile // ""' "${CONFIG_JSON}")"
   GRAFANA_DOMAIN="$(jq -r '.spec.observability.grafanaDomain // ""' "${CONFIG_JSON}")"
   GRAFANA_DATASOURCE_UID="$(
     jq -r '.spec.observability.grafanaDatasourceUID // ""' "${CONFIG_JSON}"
@@ -235,6 +240,7 @@ load_config() {
   PLAN="$(resolve_config_path "${PLAN}")"
   SMOKE_INPUTS="$(resolve_config_path "${SMOKE_INPUTS}")"
   RUN_INPUTS="$(resolve_config_path "${RUN_INPUTS}")"
+  INTENT_FILE="$(resolve_config_path "${INTENT_FILE}")"
   GRAFANA_DASHBOARD_FILE="$(resolve_config_path "${GRAFANA_DASHBOARD_FILE}")"
   METRICS_OVERLAY="$(resolve_config_path "${METRICS_OVERLAY}")"
   PLAN_NAME="$(yq -r '.metadata.name // ""' "${PLAN}" 2>/dev/null || true)"
@@ -341,9 +347,9 @@ preflight_config() {
   reject_placeholder "spec.environment" "${ENVIRONMENT}"
   reject_placeholder "spec.sourceCommit" "${SOURCE_COMMIT}"
   reject_placeholder "spec.certification.plan" "${PLAN}"
-  reject_placeholder "spec.certification.smokeInputs" "${SMOKE_INPUTS}"
   reject_placeholder "spec.certification.runInputs" "${RUN_INPUTS}"
   reject_placeholder "spec.certification.profileName" "${PROFILE_NAME}"
+  reject_placeholder "spec.certification.intentFile" "${INTENT_FILE}"
   reject_placeholder "spec.observability.grafanaDomain" "${GRAFANA_DOMAIN}"
   reject_placeholder \
     "spec.observability.grafanaDatasourceUID" \
@@ -373,20 +379,16 @@ preflight_config() {
     fail "spec.providerLabel must be unbounded-cloud.io/site"
   [[ -n "${SELECTOR}" ]] || fail "spec.nodeSelector must not be empty"
   [[ -f "${PLAN}" ]] || fail "spec.certification.plan must name a CertificationPlan file"
-  [[ -f "${SMOKE_INPUTS}" ]] ||
-    fail "spec.certification.smokeInputs must name a CertificationPlanInputs file"
   [[ -f "${RUN_INPUTS}" ]] ||
     fail "spec.certification.runInputs must name a CertificationPlanInputs file"
   [[ "$(yq -r '.kind // ""' "${PLAN}")" == "CertificationPlan" ]] ||
     fail "spec.certification.plan must contain kind CertificationPlan"
-  [[ "$(yq -r '.kind // ""' "${SMOKE_INPUTS}")" == "CertificationPlanInputs" ]] ||
-    fail "spec.certification.smokeInputs must contain kind CertificationPlanInputs"
   [[ "$(yq -r '.kind // ""' "${RUN_INPUTS}")" == "CertificationPlanInputs" ]] ||
     fail "spec.certification.runInputs must contain kind CertificationPlanInputs"
-  [[ "$(yq -r '.metadata.name // ""' "${SMOKE_INPUTS}")" == "${PLAN_NAME}" ]] ||
-    fail "smoke inputs metadata.name must match CertificationPlan metadata.name"
   [[ "$(yq -r '.metadata.name // ""' "${RUN_INPUTS}")" == "${PLAN_NAME}" ]] ||
     fail "run inputs metadata.name must match CertificationPlan metadata.name"
+  [[ "${INTENT_FILE}" != "${CONFIG}" ]] ||
+    fail "spec.certification.intentFile must not overwrite the deployment config"
   [[ "${PROFILE_NAME}" =~ ^[a-z]([-a-z0-9]*[a-z0-9])?$ ]] ||
     fail "spec.certification.profileName must be a DNS label"
   [[ "${PLAN_NAME}" =~ ^[a-z]([-a-z0-9]*[a-z0-9])?$ ]] ||
@@ -1025,12 +1027,8 @@ render_run_package() {
   kube_apply_file "${package}" "${namespace}"
 }
 
-apply_profile_and_policy() {
-  local duration="$1"
-  local mode="$2"
+apply_profile() {
   local profile="${WORK_DIR}/profile.yaml"
-  local policy="${WORK_DIR}/campaign-policy-${mode}.yaml"
-  local campaigns empty_campaigns profile_uid policy_name
 
   jq -n \
     --arg name "${PROFILE_NAME}" \
@@ -1053,6 +1051,15 @@ apply_profile_and_policy() {
       }
     }' | yq -P >"${profile}"
   kube_apply_file "${profile}"
+}
+
+apply_profile_and_policy() {
+  local duration="$1"
+  local mode="$2"
+  local policy="${WORK_DIR}/campaign-policy-${mode}.yaml"
+  local campaigns empty_campaigns profile_uid policy_name
+
+  apply_profile
   profile_uid="$(kube get certificationprofile "${PROFILE_NAME}" \
     -o jsonpath='{.metadata.uid}')"
 
@@ -1266,6 +1273,290 @@ cancel_runs_for_policy() {
     sleep 5
   done
   fail "smoke cleanup did not release all provider Nodes within 15 minutes"
+}
+
+write_intent_file() {
+  local content="$1"
+  local pending="${INTENT_FILE}.pending.$$"
+
+  mkdir -p "$(dirname "${INTENT_FILE}")"
+  umask 077
+  printf '%s\n' "${content}" >"${pending}"
+  mv "${pending}" "${INTENT_FILE}"
+}
+
+validate_intent_identity() {
+  local node_name="$1"
+  local node_uid="$2"
+  local profile_uid="$3"
+  local suite_uid="$4"
+  local controller_image adapter_image
+
+  controller_image="$(config_value '.spec.images.controller')"
+  adapter_image="$(config_value '.spec.images.adapter')"
+  jq -e \
+    --arg context "${CONTEXT}" \
+    --arg installation "${INSTALLATION}" \
+    --arg profile "${PROFILE_NAME}" \
+    --arg profileUID "${profile_uid}" \
+    --arg suite "${SUITE_NAME}" \
+    --arg suiteUID "${suite_uid}" \
+    --arg node "${node_name}" \
+    --arg nodeUID "${node_uid}" \
+    --arg sourceCommit "${SOURCE_COMMIT}" \
+    --arg controllerImage "${controller_image}" \
+    --arg adapterImage "${adapter_image}" '
+      .version == 1 and
+      .context == $context and
+      .installation == $installation and
+      .profile.name == $profile and
+      .profile.uid == $profileUID and
+      .suite.name == $suite and
+      .suite.uid == $suiteUID and
+      .participant.nodeName == $node and
+      .participant.nodeUID == $nodeUID and
+      .components.sourceCommit == $sourceCommit and
+      .components.controllerImage == $controllerImage and
+      .components.adapterImage == $adapterImage and
+      (.intentID | test("^run-once-[0-9a-f]{24}$")) and
+      (.runName | type == "string")
+    ' "${INTENT_FILE}" >/dev/null ||
+    fail "persisted intent does not match the approved context, profile, suite, participant, or component pins"
+}
+
+ensure_run_once_intent() {
+  local node_name node_uid profile_uid suite_uid seed intent_id requested_at
+  local controller_image adapter_image
+
+  node_name="$(jq -r '.items[0].metadata.name' "${WORK_DIR}/nodes.json")"
+  node_uid="$(jq -r '.items[0].metadata.uid' "${WORK_DIR}/nodes.json")"
+  profile_uid="$(kube get certificationprofile "${PROFILE_NAME}" -o jsonpath='{.metadata.uid}')"
+  suite_uid="$(kube get certificationsuite "${SUITE_NAME}" -o jsonpath='{.metadata.uid}')"
+
+  if [[ -f "${INTENT_FILE}" ]]; then
+    validate_intent_identity "${node_name}" "${node_uid}" "${profile_uid}" "${suite_uid}"
+    return
+  fi
+
+  requested_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  seed="${CONTEXT}|${INSTALLATION}|${PROFILE_NAME}|${profile_uid}|${SUITE_NAME}|${suite_uid}|${node_uid}|${requested_at}"
+  intent_id="run-once-$(printf '%s' "${seed}" | git hash-object --stdin | cut -c1-24)"
+  controller_image="$(config_value '.spec.images.controller')"
+  adapter_image="$(config_value '.spec.images.adapter')"
+
+  write_intent_file "$(
+    jq -n \
+      --arg intentID "${intent_id}" \
+      --arg requestedAt "${requested_at}" \
+      --arg context "${CONTEXT}" \
+      --arg installation "${INSTALLATION}" \
+      --arg profile "${PROFILE_NAME}" \
+      --arg profileUID "${profile_uid}" \
+      --arg suite "${SUITE_NAME}" \
+      --arg suiteUID "${suite_uid}" \
+      --arg node "${node_name}" \
+      --arg nodeUID "${node_uid}" \
+      --arg sourceCommit "${SOURCE_COMMIT}" \
+      --arg controllerImage "${controller_image}" \
+      --arg adapterImage "${adapter_image}" '{
+        version:1,
+        intentID:$intentID,
+        requestedAt:$requestedAt,
+        context:$context,
+        installation:$installation,
+        profile:{name:$profile,uid:$profileUID},
+        suite:{name:$suite,uid:$suiteUID},
+        participant:{nodeName:$node,nodeUID:$nodeUID},
+        components:{
+          sourceCommit:$sourceCommit,
+          controllerImage:$controllerImage,
+          adapterImage:$adapterImage
+        },
+        runName:""
+      }'
+  )"
+  printf 'persisted certification intent %s at %s\n' "${intent_id}" "${INTENT_FILE}"
+}
+
+persist_intent_run() {
+  local run_name="$1"
+  local pending="${INTENT_FILE}.pending.$$"
+
+  jq --arg runName "${run_name}" '.runName = $runName' "${INTENT_FILE}" >"${pending}"
+  mv "${pending}" "${INTENT_FILE}"
+}
+
+discover_intent_run() {
+  local intent_id runs matches count run_name
+
+  intent_id="$(jq -r '.intentID' "${INTENT_FILE}")"
+  runs="$(kube -n "${namespace}" get certificationruns -o json)"
+  matches="$(
+    jq -c \
+      --arg intent "${intent_id}" \
+      --arg profile "${PROFILE_NAME}" \
+      --arg suite "${SUITE_NAME}" \
+      --arg nodeUID "$(jq -r '.participant.nodeUID' "${INTENT_FILE}")" '
+        [.items[] | select(
+          .metadata.annotations["signal.unbounded-cloud.io/operator-intent"] == $intent and
+          .spec.profile.name == $profile and
+          .spec.suite.name == $suite and
+          any(.spec.participants[]; .nodeUID == $nodeUID)
+        )]
+      ' <<<"${runs}"
+  )"
+  count="$(jq 'length' <<<"${matches}")"
+  [[ "${count}" -le 1 ]] ||
+    fail "operator intent ${intent_id} resolved to ${count} Runs"
+  [[ "${count}" == "1" ]] || return 1
+
+  run_name="$(jq -r '.[0].metadata.name' <<<"${matches}")"
+  persist_intent_run "${run_name}"
+  printf '%s\n' "${run_name}"
+}
+
+request_run_once() {
+  local intent_id node_name run_name deadline node_json request reservation node_intent patch
+
+  ensure_run_once_intent
+  run_name="$(jq -r '.runName' "${INTENT_FILE}")"
+  if [[ -n "${run_name}" ]]; then
+    kube -n "${namespace}" get certificationrun "${run_name}" >/dev/null ||
+      fail "persisted Run ${run_name} is unavailable"
+    printf 'resuming certification Run %s\n' "${run_name}"
+    return
+  fi
+
+  if run_name="$(discover_intent_run)"; then
+    printf 'resumed certification Run %s after an uncertain API response\n' "${run_name}"
+    return
+  fi
+
+  intent_id="$(jq -r '.intentID' "${INTENT_FILE}")"
+  node_name="$(jq -r '.participant.nodeName' "${INTENT_FILE}")"
+  node_json="$(kube get node "${node_name}" -o json)"
+  request="$(jq -r '.metadata.labels["signal.unbounded-cloud.io/certification-request"] // ""' <<<"${node_json}")"
+  reservation="$(jq -r '.metadata.annotations["signal.unbounded-cloud.io/reserved-by"] // ""' <<<"${node_json}")"
+  node_intent="$(jq -r '.metadata.annotations["signal.unbounded-cloud.io/operator-intent"] // ""' <<<"${node_json}")"
+
+  [[ -z "${reservation}" ]] ||
+    fail "participant ${node_name} is already reserved by Run ${reservation}"
+  if [[ -n "${request}" && ("${request}" != "${PROFILE_NAME}" || "${node_intent}" != "${intent_id}") ]]; then
+    fail "participant ${node_name} already has a different certification request"
+  fi
+
+  if [[ -z "${request}" ]]; then
+    patch="$(
+      jq -nc \
+        --arg profile "${PROFILE_NAME}" \
+        --arg intent "${intent_id}" '{
+          metadata:{
+            labels:{"signal.unbounded-cloud.io/certification-request":$profile},
+            annotations:{"signal.unbounded-cloud.io/operator-intent":$intent}
+          }
+        }'
+    )"
+    kube patch node "${node_name}" --type=merge -p "${patch}" >/dev/null
+    printf 'requested exactly one certification Run with intent %s\n' "${intent_id}"
+  fi
+
+  deadline=$((SECONDS + 300))
+  while ((SECONDS < deadline)); do
+    if run_name="$(discover_intent_run)"; then
+      printf 'certification Run admitted: %s\n' "${run_name}"
+      return
+    fi
+    sleep 5
+  done
+  fail "certification intent ${intent_id} was not admitted within 5 minutes; rerun resume without deleting the intent"
+}
+
+run_once() {
+  preflight
+  validate_metrics
+  render_run_package full
+  apply_profile
+  request_run_once
+}
+
+intent_run_name() {
+  [[ -f "${INTENT_FILE}" ]] || fail "certification intent does not exist: ${INTENT_FILE}"
+  local run_name
+  run_name="$(jq -r '.runName // ""' "${INTENT_FILE}")"
+  [[ -n "${run_name}" ]] || fail "certification intent has not been admitted; use resume"
+  printf '%s\n' "${run_name}"
+}
+
+status_run_once() {
+  preflight_config
+  local run_name
+  run_name="$(intent_run_name)"
+  kube -n "${namespace}" get certificationrun "${run_name}" -o wide
+}
+
+watch_run_once() {
+  preflight_config
+  local run_name
+  run_name="$(intent_run_name)"
+  kube -n "${namespace}" get certificationrun "${run_name}" -w
+}
+
+report_run_once() {
+  preflight_config
+  local run_name run_json phase evidence_digest missing_evidence=false
+  run_name="$(intent_run_name)"
+  run_json="$(kube -n "${namespace}" get certificationrun "${run_name}" -o json)"
+  phase="$(jq -r '.status.phase // "Pending"' <<<"${run_json}")"
+  [[ "${phase}" =~ ^(Succeeded|Failed|Inconclusive|Canceled)$ ]] ||
+    fail "Run ${run_name} is not terminal: ${phase}"
+
+  evidence_digest="$(jq -r '.status.evidence.digest // ""' <<<"${run_json}")"
+  if [[ -z "${evidence_digest}" ]] ||
+    ! jq -e '.status.evidence.identity != null' <<<"${run_json}" >/dev/null; then
+    missing_evidence=true
+  fi
+  if ! jq -e 'all(.status.checks[]?; (.verdict // "") == "Passed")' \
+    <<<"${run_json}" >/dev/null; then
+    missing_evidence=true
+  fi
+
+  jq -n \
+    --arg run "${run_name}" \
+    --arg phase "${phase}" \
+    --arg evidenceDigest "${evidence_digest}" \
+    --argjson released "$(
+      jq 'any(.status.conditions[]?; .type == "Released" and .status == "True")' <<<"${run_json}"
+    )" \
+    --argjson completeEvidence "$([[ "${missing_evidence}" == "false" ]] && echo true || echo false)" '{
+      run:$run,
+      phase:$phase,
+      verdict:(
+        if $phase == "Succeeded" and $completeEvidence then "Pass"
+        elif $phase == "Failed" then "Fail"
+        else "Inconclusive"
+        end
+      ),
+      evidenceDigest:$evidenceDigest,
+      completeEvidence:$completeEvidence,
+      released:$released
+    }'
+
+  [[ "${phase}" == "Succeeded" && "${missing_evidence}" == "false" ]]
+}
+
+release_run_once() {
+  preflight_config
+  local run_name phase
+  run_name="$(intent_run_name)"
+  phase="$(kube -n "${namespace}" get certificationrun "${run_name}" -o jsonpath='{.status.phase}')"
+  [[ "${phase}" =~ ^(Succeeded|Failed|Inconclusive|Canceled)$ ]] ||
+    fail "Run ${run_name} is not terminal and cannot be released: ${phase}"
+  kube -n "${namespace}" patch certificationrun "${run_name}" \
+    --type=merge -p '{"spec":{"release":true}}' >/dev/null
+  kube -n "${namespace}" wait \
+    --for='jsonpath={.status.conditions[?(@.type=="Released")].status}=True' \
+    "certificationrun/${run_name}" --timeout=15m
+  printf 'released resources owned by certification Run %s\n' "${run_name}"
 }
 
 run_mode() {
@@ -1632,22 +1923,24 @@ main() {
     install)
       install_all
       ;;
-    smoke)
-      run_mode smoke
-      ;;
-    run)
-      run_mode full
-      ;;
-    restart)
-      restart_full
+    run-once | resume)
+      run_once
       ;;
     start)
       install_all
-      run_mode smoke
-      run_mode full
+      run_once
       ;;
     status)
-      status
+      status_run_once
+      ;;
+    watch)
+      watch_run_once
+      ;;
+    report)
+      report_run_once
+      ;;
+    release)
+      release_run_once
       ;;
     closeout)
       closeout_run

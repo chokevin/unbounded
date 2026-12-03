@@ -17,9 +17,9 @@ spec:
   expectedGPUProductRegex: "^NVIDIA B200$"
   certification:
     plan: certification/certification-plan.yaml
-    smokeInputs: certification/inputs-smoke.yaml
     runInputs: certification/inputs-run.yaml
     profileName: provider-24h
+    intentFile: certification-run-intent.json
   observability:
     grafanaDomain: https://replace-with-grafana-domain
     grafanaDatasourceUID: replace-with-prometheus-datasource-uid
