@@ -734,7 +734,7 @@ func (r *AdmissionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		r.admissionMu.Lock()
 		defer r.admissionMu.Unlock()
 
-		_, err := r.resumeOrReleaseReservation(ctx, runName)
+		_, err := r.resumeOrReleaseReservation(ctx, runName, false)
 
 		return ctrl.Result{}, err
 	}
@@ -758,8 +758,11 @@ func (r *AdmissionReconciler) admitNode(ctx context.Context, node *corev1.Node, 
 		return err
 	}
 
-	if runName := node.Annotations[ReservationLabel]; runName != "" {
-		handled, err := r.resumeOrReleaseReservation(ctx, runName)
+	intent := node.Annotations[RunIntentAnnotation]
+	if reservedRunName := node.Annotations[ReservationLabel]; reservedRunName != "" {
+		preserveMissing := intent != "" &&
+			reservedRunName == runNameForIntent(node.Name, profileName, node.UID, intent)
+		handled, err := r.resumeOrReleaseReservation(ctx, reservedRunName, preserveMissing)
 		if err != nil || handled {
 			return err
 		}
@@ -870,6 +873,9 @@ func (r *AdmissionReconciler) admitNode(ctx context.Context, node *corev1.Node, 
 	}
 
 	runName := runName(node.Name, profile.Name, r.now())
+	if intent != "" {
+		runName = runNameForIntent(node.Name, profile.Name, node.UID, intent)
+	}
 	if err := r.reserveParticipants(ctx, participants, runName); err != nil {
 		return err
 	}
@@ -960,13 +966,30 @@ func (r *AdmissionReconciler) admitNode(ctx context.Context, node *corev1.Node, 
 		return errors.Join(fmt.Errorf("validate executable plan: %w", err), client.IgnoreNotFound(deleteErr))
 	}
 
-	if err := r.Create(ctx, run); err != nil {
+	createdRun, createErr := r.createOrResolveCertificationRun(ctx, node, run)
+	if createErr != nil {
+		if intent == "" {
+			var deleteErr error
+			if snapshot != nil {
+				deleteErr = r.Delete(context.WithoutCancel(ctx), snapshot)
+			}
+
+			return errors.Join(createErr, client.IgnoreNotFound(deleteErr))
+		}
+
+		releaseOnFailure = false
+
+		return createErr
+	}
+	run = createdRun
+
+	if run.UID == "" {
 		var deleteErr error
 		if snapshot != nil {
 			deleteErr = r.Delete(context.WithoutCancel(ctx), snapshot)
 		}
 
-		return errors.Join(fmt.Errorf("create CertificationRun: %w", err), client.IgnoreNotFound(deleteErr))
+		return errors.Join(errors.New("CertificationRun create returned without a UID"), client.IgnoreNotFound(deleteErr))
 	}
 
 	cleanupFailedAdmission := func(cause error) error {
@@ -1007,6 +1030,40 @@ func (r *AdmissionReconciler) admitNode(ctx context.Context, node *corev1.Node, 
 	return nil
 }
 
+func (r *AdmissionReconciler) createOrResolveCertificationRun(
+	ctx context.Context,
+	node *corev1.Node,
+	run *signalv1.CertificationRun,
+) (*signalv1.CertificationRun, error) {
+	if err := r.Create(ctx, run); err == nil {
+		return run, nil
+	} else if node.Annotations[RunIntentAnnotation] == "" {
+		return nil, fmt.Errorf("create CertificationRun: %w", err)
+	} else {
+		var existing signalv1.CertificationRun
+		reader := r.APIReader
+		if reader == nil {
+			reader = r.Client
+		}
+		lookupErr := reader.Get(
+			ctx,
+			client.ObjectKey{Namespace: run.Namespace, Name: run.Name},
+			&existing,
+		)
+		if lookupErr != nil {
+			return nil, errors.Join(
+				fmt.Errorf("create CertificationRun: %w", err),
+				fmt.Errorf("resolve uncertain CertificationRun create: %w", lookupErr),
+			)
+		}
+		if validateErr := validateIntentRunIdentity(node, run, &existing); validateErr != nil {
+			return nil, errors.Join(fmt.Errorf("create CertificationRun: %w", err), validateErr)
+		}
+
+		return &existing, nil
+	}
+}
+
 func bindOperatorIntent(node *corev1.Node, run *signalv1.CertificationRun) error {
 	intent := node.Annotations[RunIntentAnnotation]
 	if intent == "" {
@@ -1020,6 +1077,21 @@ func bindOperatorIntent(node *corev1.Node, run *signalv1.CertificationRun) error
 	}
 
 	run.Annotations[RunIntentAnnotation] = intent
+
+	return nil
+}
+
+func validateIntentRunIdentity(
+	node *corev1.Node,
+	expected,
+	actual *signalv1.CertificationRun,
+) error {
+	if actual.Annotations[RunIntentAnnotation] != node.Annotations[RunIntentAnnotation] ||
+		actual.Spec.Profile != expected.Spec.Profile ||
+		actual.Spec.Suite != expected.Spec.Suite ||
+		!slices.Equal(actual.Spec.Participants, expected.Spec.Participants) {
+		return errors.New("existing CertificationRun does not match the operator intent identity")
+	}
 
 	return nil
 }
@@ -1942,7 +2014,11 @@ func validateStageDependencyGraph(
 	return nil
 }
 
-func (r *AdmissionReconciler) resumeOrReleaseReservation(ctx context.Context, runName string) (bool, error) {
+func (r *AdmissionReconciler) resumeOrReleaseReservation(
+	ctx context.Context,
+	runName string,
+	preserveMissing bool,
+) (bool, error) {
 	var run signalv1.CertificationRun
 
 	reader := r.APIReader
@@ -1957,6 +2033,9 @@ func (r *AdmissionReconciler) resumeOrReleaseReservation(ctx context.Context, ru
 
 	if !apierrors.IsNotFound(err) {
 		return false, err
+	}
+	if preserveMissing {
+		return false, nil
 	}
 
 	var snapshot corev1.ConfigMap
@@ -2356,6 +2435,12 @@ func (r *AdmissionReconciler) reserveParticipants(ctx context.Context, participa
 			)
 		}
 
+		reservation := node.Annotations[ReservationLabel]
+		reservationUID := node.Labels[signalv1.ReservationNodeUIDLabel]
+		if reservation == runName && reservationUID == string(participant.NodeUID) {
+			continue
+		}
+
 		if node.Spec.Unschedulable {
 			return errors.Join(
 				fmt.Errorf("participant %s became unschedulable before reservation", participant.NodeName),
@@ -2363,16 +2448,16 @@ func (r *AdmissionReconciler) reserveParticipants(ctx context.Context, participa
 			)
 		}
 
-		if value := node.Annotations[ReservationLabel]; value != "" {
+		if reservation != "" {
 			return errors.Join(
-				fmt.Errorf("participant %s is already reserved by %s", participant.NodeName, value),
+				fmt.Errorf("participant %s is already reserved by %s", participant.NodeName, reservation),
 				r.releaseParticipants(context.WithoutCancel(ctx), reserved, runName),
 			)
 		}
 
-		if value := node.Labels[signalv1.ReservationNodeUIDLabel]; value != "" {
+		if reservationUID != "" {
 			return errors.Join(
-				fmt.Errorf("participant %s has stale reservation identity %s", participant.NodeName, value),
+				fmt.Errorf("participant %s has stale reservation identity %s", participant.NodeName, reservationUID),
 				r.releaseParticipants(context.WithoutCancel(ctx), reserved, runName),
 			)
 		}
@@ -6911,6 +6996,25 @@ func runName(node, profile string, now time.Time) string {
 	}
 
 	return fmt.Sprintf("%s-%x-%s", base, now.Unix(), rand.String(5))
+}
+
+func runNameForIntent(node, profile string, nodeUID types.UID, intent string) string {
+	base := strings.ToLower(node + "-" + profile)
+	base = strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' {
+			return r
+		}
+
+		return '-'
+	}, base)
+	base = strings.Trim(base, "-")
+	if len(base) > 35 {
+		base = strings.TrimRight(base[:35], "-")
+	}
+
+	sum := sha256.Sum256([]byte(string(nodeUID) + "\x00" + intent))
+
+	return fmt.Sprintf("%s-i-%s", base, hex.EncodeToString(sum[:10]))
 }
 
 func (r *AdmissionReconciler) now() time.Time {

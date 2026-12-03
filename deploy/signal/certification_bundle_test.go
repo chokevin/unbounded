@@ -1007,10 +1007,19 @@ func TestProviderCertificationReportFailsClosedWithoutEvidence(t *testing.T) {
 	work := t.TempDir()
 	intent := filepath.Join(work, "intent.json")
 	run := filepath.Join(work, "run.json")
-	if err := os.WriteFile(intent, []byte(`{"runName":"run-a"}`), 0o600); err != nil {
+	if err := os.WriteFile(intent, []byte(`{
+  "intentID":"run-once-aaaaaaaaaaaaaaaaaaaaaaaa",
+  "profile":{"name":"profile","uid":"profile-uid"},
+  "suite":{"name":"suite","uid":"suite-uid"},
+  "participant":{"nodeName":"worker","nodeUID":"node-uid"},
+  "runName":"run-a",
+  "runUID":"run-uid"
+}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(run, []byte(`{
+  "metadata":{"name":"run-a","uid":"run-uid","annotations":{"signal.unbounded-cloud.io/operator-intent":"run-once-aaaaaaaaaaaaaaaaaaaaaaaa"}},
+  "spec":{"profile":{"name":"profile","uid":"profile-uid"},"suite":{"name":"suite","uid":"suite-uid"},"participants":[{"nodeName":"worker","nodeUID":"node-uid"}]},
   "status":{"phase":"Succeeded","checks":[{"verdict":"Passed"}],"evidence":{}}
 }`), 0o600); err != nil {
 		t.Fatal(err)
@@ -1024,6 +1033,7 @@ PROJECT_SIGNAL_LIB_ONLY=true source "$1"
 INTENT_FILE="$2"
 RUN_JSON="$3"
 preflight_config() { :; }
+validate_intent_config() { :; }
 kube() { cat "${RUN_JSON}"; }
 report_run_once`,
 		"report-test",
@@ -1041,6 +1051,8 @@ report_run_once`,
 	}
 
 	if err := os.WriteFile(run, []byte(`{
+  "metadata":{"name":"run-a","uid":"run-uid","annotations":{"signal.unbounded-cloud.io/operator-intent":"run-once-aaaaaaaaaaaaaaaaaaaaaaaa"}},
+  "spec":{"profile":{"name":"profile","uid":"profile-uid"},"suite":{"name":"suite","uid":"suite-uid"},"participants":[{"nodeName":"worker","nodeUID":"node-uid"}]},
   "status":{
     "phase":"Succeeded",
     "checks":[{"verdict":"Passed"}],
@@ -1057,6 +1069,7 @@ PROJECT_SIGNAL_LIB_ONLY=true source "$1"
 INTENT_FILE="$2"
 RUN_JSON="$3"
 preflight_config() { :; }
+validate_intent_config() { :; }
 kube() { cat "${RUN_JSON}"; }
 report_run_once`,
 		"report-test",
@@ -1090,14 +1103,15 @@ func TestProviderCertificationResolvesUncertainAdmissionByIntent(t *testing.T) {
 	runs := filepath.Join(work, "runs.json")
 	if err := os.WriteFile(intent, []byte(`{
   "intentID":"run-once-aaaaaaaaaaaaaaaaaaaaaaaa",
-  "profile":{"name":"profile"},
-  "suite":{"name":"suite"},
+  "profile":{"name":"profile","uid":"profile-uid"},
+  "suite":{"name":"suite","uid":"suite-uid"},
   "participant":{"nodeUID":"node-uid"},
-  "runName":""
+  "runName":"",
+  "runUID":""
 }`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	run := `{"metadata":{"name":"run-a","annotations":{"signal.unbounded-cloud.io/operator-intent":"run-once-aaaaaaaaaaaaaaaaaaaaaaaa"}},"spec":{"profile":{"name":"profile"},"suite":{"name":"suite"},"participants":[{"nodeUID":"node-uid"}]}}`
+	run := `{"metadata":{"name":"run-a","uid":"run-uid","annotations":{"signal.unbounded-cloud.io/operator-intent":"run-once-aaaaaaaaaaaaaaaaaaaaaaaa"}},"spec":{"profile":{"name":"profile","uid":"profile-uid"},"suite":{"name":"suite","uid":"suite-uid"},"participants":[{"nodeUID":"node-uid"}]}}`
 	if err := os.WriteFile(runs, []byte(`{"items":[`+run+`]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1126,10 +1140,11 @@ discover_intent_run >/dev/null
 
 	if err := os.WriteFile(intent, []byte(`{
   "intentID":"run-once-aaaaaaaaaaaaaaaaaaaaaaaa",
-  "profile":{"name":"profile"},
-  "suite":{"name":"suite"},
+  "profile":{"name":"profile","uid":"profile-uid"},
+  "suite":{"name":"suite","uid":"suite-uid"},
   "participant":{"nodeUID":"node-uid"},
-  "runName":""
+  "runName":"",
+  "runUID":""
 }`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1155,6 +1170,122 @@ discover_intent_run`,
 	command.Dir = repoRoot
 	if output, err := command.CombinedOutput(); err == nil {
 		t.Fatalf("ambiguous intent unexpectedly resolved:\n%s", output)
+	}
+}
+
+func TestProviderCertificationIntentLockSerializesAndRecovers(t *testing.T) {
+	t.Parallel()
+
+	repoRoot, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(
+		repoRoot,
+		"hack/agent/skills/project-signal-provider-certification/scripts/project-signal-certification.sh",
+	)
+	intent := filepath.Join(t.TempDir(), "intent.json")
+	command := exec.Command(
+		"bash",
+		"-c",
+		`set -euo pipefail
+script="$1"
+intent="$2"
+(
+  PROJECT_SIGNAL_LIB_ONLY=true source "${script}"
+  INTENT_FILE="${intent}"
+  acquire_intent_lock
+  sleep 2
+  release_intent_lock
+) &
+holder=$!
+for _ in {1..20}; do [[ -d "${intent}.lock" ]] && break; sleep 0.1; done
+if (
+  PROJECT_SIGNAL_LIB_ONLY=true source "${script}"
+  INTENT_FILE="${intent}"
+  acquire_intent_lock
+); then
+  exit 1
+fi
+wait "${holder}"
+mkdir "${intent}.lock"
+printf '999999\t%s\n' "$(hostname)" >"${intent}.lock/owner"
+PROJECT_SIGNAL_LIB_ONLY=true source "${script}"
+INTENT_FILE="${intent}"
+acquire_intent_lock
+release_intent_lock`,
+		"lock-test",
+		script,
+		intent,
+	)
+	command.Dir = repoRoot
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("intent lock concurrency/crash recovery: %v\n%s", err, output)
+	}
+}
+
+func TestProviderCertificationReleaseRejectsRecreatedRunName(t *testing.T) {
+	t.Parallel()
+
+	repoRoot, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(
+		repoRoot,
+		"hack/agent/skills/project-signal-provider-certification/scripts/project-signal-certification.sh",
+	)
+	work := t.TempDir()
+	intent := filepath.Join(work, "intent.json")
+	run := filepath.Join(work, "run.json")
+	patchMarker := filepath.Join(work, "patched")
+	if err := os.WriteFile(intent, []byte(`{
+  "intentID":"run-once-aaaaaaaaaaaaaaaaaaaaaaaa",
+  "profile":{"name":"profile","uid":"profile-uid"},
+  "suite":{"name":"suite","uid":"suite-uid"},
+  "participant":{"nodeName":"worker","nodeUID":"node-uid"},
+  "runName":"run-a",
+  "runUID":"original-run-uid"
+}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(run, []byte(`{
+  "metadata":{"name":"run-a","uid":"foreign-run-uid","annotations":{"signal.unbounded-cloud.io/operator-intent":"run-once-aaaaaaaaaaaaaaaaaaaaaaaa"}},
+  "spec":{"profile":{"name":"profile","uid":"profile-uid"},"suite":{"name":"suite","uid":"suite-uid"},"participants":[{"nodeName":"worker","nodeUID":"node-uid"}]},
+  "status":{"phase":"Succeeded"}
+}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command(
+		"bash",
+		"-c",
+		`set -euo pipefail
+PROJECT_SIGNAL_LIB_ONLY=true source "$1"
+INTENT_FILE="$2"
+RUN_JSON="$3"
+PATCH_MARKER="$4"
+preflight_config() { :; }
+validate_intent_config() { :; }
+kube() {
+  if [[ "$*" == *" patch certificationrun "* ]]; then
+    : >"${PATCH_MARKER}"
+  else
+    cat "${RUN_JSON}"
+  fi
+}
+release_run_once`,
+		"release-test",
+		script,
+		intent,
+		run,
+		patchMarker,
+	)
+	command.Dir = repoRoot
+	if output, err := command.CombinedOutput(); err == nil {
+		t.Fatalf("release mutated a recreated Run:\n%s", output)
+	}
+	if _, err := os.Stat(patchMarker); !os.IsNotExist(err) {
+		t.Fatal("release issued a patch before validating the persisted Run UID")
 	}
 }
 

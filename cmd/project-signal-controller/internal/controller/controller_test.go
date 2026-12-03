@@ -381,6 +381,98 @@ func TestBindOperatorIntent(t *testing.T) {
 	}
 }
 
+type committedCreateTimeoutClient struct {
+	client.Client
+	timedOut bool
+}
+
+func (c *committedCreateTimeoutClient) Create(
+	ctx context.Context,
+	object client.Object,
+	options ...client.CreateOption,
+) error {
+	if err := c.Client.Create(ctx, object, options...); err != nil {
+		return err
+	}
+	if !c.timedOut {
+		c.timedOut = true
+
+		return context.DeadlineExceeded
+	}
+
+	return nil
+}
+
+func TestIntentRunCreateTimeoutAndRestartResolveOneRun(t *testing.T) {
+	t.Parallel()
+
+	scheme := runtime.NewScheme()
+	if err := signalv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+
+	base := fake.NewClientBuilder().WithScheme(scheme).Build()
+	timeoutClient := &committedCreateTimeoutClient{Client: base}
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
+		Name:        "worker",
+		UID:         "worker-uid",
+		Annotations: map[string]string{RunIntentAnnotation: "run-once-aaaaaaaaaaaaaaaaaaaaaaaa"},
+	}}
+	run := &signalv1.CertificationRun{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      runNameForIntent(node.Name, "profile", node.UID, node.Annotations[RunIntentAnnotation]),
+			Namespace: "project-signal",
+			UID:       "run-uid",
+			Annotations: map[string]string{
+				RunIntentAnnotation: node.Annotations[RunIntentAnnotation],
+			},
+		},
+		Spec: signalv1.CertificationRunSpec{
+			Profile:      signalv1.PinnedProfile{Name: "profile", UID: "profile-uid", Generation: 1},
+			Suite:        signalv1.PinnedSuite{Name: "suite", UID: "suite-uid", Generation: 1},
+			Participants: []signalv1.Participant{{NodeName: node.Name, NodeUID: node.UID}},
+		},
+	}
+	reconciler := &AdmissionReconciler{Client: timeoutClient, APIReader: base}
+
+	resolved, err := reconciler.createOrResolveCertificationRun(context.Background(), node, run.DeepCopy())
+	if err != nil {
+		t.Fatalf("resolve committed create timeout: %v", err)
+	}
+	if resolved.Name != run.Name || resolved.UID != run.UID {
+		t.Fatalf("resolved Run = %s/%s, want %s/%s", resolved.Name, resolved.UID, run.Name, run.UID)
+	}
+
+	restarted := &AdmissionReconciler{Client: base, APIReader: base}
+	resolved, err = restarted.createOrResolveCertificationRun(context.Background(), node, run.DeepCopy())
+	if err != nil {
+		t.Fatalf("resolve retry after controller restart: %v", err)
+	}
+	if resolved.UID != run.UID {
+		t.Fatalf("restart resolved UID = %s, want %s", resolved.UID, run.UID)
+	}
+
+	var runs signalv1.CertificationRunList
+	if err := base.List(context.Background(), &runs); err != nil {
+		t.Fatal(err)
+	}
+	if len(runs.Items) != 1 {
+		t.Fatalf("Run count = %d, want 1", len(runs.Items))
+	}
+}
+
+func TestRunNameForIntentIsDeterministicAndNodeScoped(t *testing.T) {
+	t.Parallel()
+
+	first := runNameForIntent("worker", "profile", "node-uid", "run-once-aaaaaaaaaaaaaaaaaaaaaaaa")
+	if second := runNameForIntent("worker", "profile", "node-uid", "run-once-aaaaaaaaaaaaaaaaaaaaaaaa"); second != first {
+		t.Fatalf("same intent produced %q and %q", first, second)
+	}
+	if other := runNameForIntent("worker", "profile", "other-node-uid", "run-once-aaaaaaaaaaaaaaaaaaaaaaaa"); other == first {
+		t.Fatalf("different node identity reused Run name %q", first)
+	}
+}
+
 func TestBuildResolvedWorkflowOrdersPhasesAndConcurrentStages(t *testing.T) {
 	t.Parallel()
 
