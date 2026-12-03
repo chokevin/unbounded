@@ -1187,22 +1187,26 @@ func TestProviderCertificationIntentLockSerializesAndRecovers(t *testing.T) {
 		repoRoot,
 		"hack/agent/skills/project-signal-provider-certification/scripts/project-signal-certification.sh",
 	)
-	intent := filepath.Join(t.TempDir(), "intent.json")
+	work := t.TempDir()
+	intent := filepath.Join(work, "intent.json")
+	acquired := filepath.Join(work, "acquired")
 	command := exec.Command(
 		"bash",
 		"-c",
 		`set -euo pipefail
 script="$1"
 intent="$2"
+acquired="$3"
 (
   PROJECT_SIGNAL_LIB_ONLY=true source "${script}"
   INTENT_FILE="${intent}"
   acquire_intent_lock
-  sleep 2
-  release_intent_lock
+  : >"${acquired}"
+  while :; do :; done
 ) &
 holder=$!
-for _ in {1..20}; do [[ -d "${intent}.lock" ]] && break; sleep 0.1; done
+for _ in {1..100}; do [[ -f "${acquired}" ]] && break; sleep 0.05; done
+[[ -f "${acquired}" ]]
 if (
   PROJECT_SIGNAL_LIB_ONLY=true source "${script}"
   INTENT_FILE="${intent}"
@@ -1210,20 +1214,87 @@ if (
 ); then
   exit 1
 fi
-wait "${holder}"
-mkdir "${intent}.lock"
-printf '999999\t%s\n' "$(hostname)" >"${intent}.lock/owner"
-PROJECT_SIGNAL_LIB_ONLY=true source "${script}"
-INTENT_FILE="${intent}"
-acquire_intent_lock
-release_intent_lock`,
+kill -9 "${holder}"
+wait "${holder}" 2>/dev/null || true
+for _ in {1..100}; do
+  if (
+    PROJECT_SIGNAL_LIB_ONLY=true source "${script}"
+    INTENT_FILE="${intent}"
+    acquire_intent_lock
+    release_intent_lock
+  ); then
+    exit 0
+  fi
+  sleep 0.05
+done
+exit 1`,
 		"lock-test",
 		script,
 		intent,
+		acquired,
 	)
 	command.Dir = repoRoot
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("intent lock concurrency/crash recovery: %v\n%s", err, output)
+	}
+}
+
+func TestProviderCertificationSignalExitsWithoutAdmission(t *testing.T) {
+	t.Parallel()
+
+	repoRoot, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(
+		repoRoot,
+		"hack/agent/skills/project-signal-provider-certification/scripts/project-signal-certification.sh",
+	)
+	work := t.TempDir()
+	intent := filepath.Join(work, "intent.json")
+	started := filepath.Join(work, "started")
+	admitted := filepath.Join(work, "admitted")
+	command := exec.Command(
+		"bash",
+		"-c",
+		`set -euo pipefail
+script="$1"
+intent="$2"
+started="$3"
+admitted="$4"
+(
+  PROJECT_SIGNAL_LIB_ONLY=true source "${script}"
+  INTENT_FILE="${intent}"
+  request_run_once_locked() {
+    : >"${started}"
+    while :; do :; done
+    : >"${admitted}"
+  }
+  request_run_once
+) &
+operator=$!
+for _ in {1..100}; do [[ -f "${started}" ]] && break; sleep 0.05; done
+[[ -f "${started}" ]]
+kill -TERM "${operator}"
+set +e
+wait "${operator}"
+status=$?
+set -e
+[[ "${status}" == "143" ]]
+[[ ! -e "${admitted}" ]]
+PROJECT_SIGNAL_LIB_ONLY=true source "${script}"
+INTENT_FILE="${intent}"
+acquire_intent_lock
+release_intent_lock`,
+		"signal-test",
+		script,
+		intent,
+		started,
+		admitted,
+	)
+	command.Dir = repoRoot
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("signal cleanup and exit: %v\n%s", err, output)
 	}
 }
 
@@ -1307,10 +1378,10 @@ func TestProviderCertificationRunLocationFailsClosed(t *testing.T) {
 	work := t.TempDir()
 	intent := filepath.Join(work, "intent.json")
 	kubeMarker := filepath.Join(work, "kube-called")
-	writeIntent := func(namespace string) {
+	writeIntent := func(context, namespace string) {
 		t.Helper()
 		content := fmt.Sprintf(`{
-  "context":"context-a",
+  "context":%q,
   "installation":"installation-a",
   "namespace":%q,
   "intentID":"run-once-aaaaaaaaaaaaaaaaaaaaaaaa",
@@ -1320,7 +1391,7 @@ func TestProviderCertificationRunLocationFailsClosed(t *testing.T) {
   "components":{"sourceCommit":"%s","controllerImage":"controller@sha256:%s","adapterImage":"adapter@sha256:%s"},
   "runName":"run-a",
   "runUID":"run-uid"
-}`, namespace, strings.Repeat("a", 40), strings.Repeat("b", 64), strings.Repeat("c", 64))
+}`, context, namespace, strings.Repeat("a", 40), strings.Repeat("b", 64), strings.Repeat("c", 64))
 		if err := os.WriteFile(intent, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -1359,8 +1430,20 @@ validated_intent_run_json`,
 		return cmd.CombinedOutput()
 	}
 
-	writeIntent("default")
+	writeIntent("foreign-context", "project-signal")
 	output, err := command()
+	if err == nil {
+		t.Fatal("wrong persisted context was accepted")
+	}
+	if !strings.Contains(string(output), "persisted intent does not belong to this target context") {
+		t.Fatalf("wrong context failure was unclear:\n%s", output)
+	}
+	if _, err := os.Stat(kubeMarker); !os.IsNotExist(err) {
+		t.Fatal("wrong context reached the Kubernetes API")
+	}
+
+	writeIntent("context-a", "default")
+	output, err = command()
 	if err == nil {
 		t.Fatal("wrong persisted namespace was accepted")
 	}
@@ -1371,7 +1454,7 @@ validated_intent_run_json`,
 		t.Fatal("wrong namespace reached the Kubernetes API")
 	}
 
-	writeIntent("project-signal")
+	writeIntent("context-a", "project-signal")
 	output, err = command()
 	if err == nil {
 		t.Fatal("missing persisted Run was treated as safe")

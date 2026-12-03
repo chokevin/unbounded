@@ -1286,40 +1286,72 @@ write_intent_file() {
 }
 
 acquire_intent_lock() {
+  local process_id="${BASHPID:-$$}"
   INTENT_LOCK="${INTENT_FILE}.lock"
-  local owner_file="${INTENT_LOCK}/owner"
-  local attempt owner_pid owner_host current_host
-  current_host="$(hostname)"
+  INTENT_LOCK_READY="${INTENT_LOCK}.ready.${process_id}"
+  local attempt status
   mkdir -p "$(dirname "${INTENT_LOCK}")"
+  rm -f "${INTENT_LOCK_READY}"
 
-  for attempt in 1 2; do
-    if mkdir "${INTENT_LOCK}" 2>/dev/null; then
-      printf '%s\t%s\n' "$$" "${current_host}" >"${owner_file}"
-      return
-    fi
+  python3 - "${INTENT_LOCK}" "${INTENT_LOCK_READY}" "${process_id}" <<'PY' &
+import fcntl
+import os
+import pathlib
+import sys
+import time
 
-    owner_pid=""
-    owner_host=""
-    if [[ -f "${owner_file}" ]]; then
-      IFS=$'\t' read -r owner_pid owner_host <"${owner_file}" || true
-    fi
-    if [[ "${owner_host}" == "${current_host}" &&
-      "${owner_pid}" =~ ^[0-9]+$ &&
-      ! -d "/proc/${owner_pid}" ]] &&
-      ! kill -0 "${owner_pid}" 2>/dev/null; then
-      rm -rf "${INTENT_LOCK}"
-      continue
-    fi
+lock_path, ready_path, parent = sys.argv[1], pathlib.Path(sys.argv[2]), int(sys.argv[3])
+ready_pending = ready_path.with_name(ready_path.name + f".{os.getpid()}")
 
-    fail "another certification operator owns ${INTENT_LOCK}"
+def ready(status):
+    ready_pending.write_text(status)
+    os.replace(ready_pending, ready_path)
+
+descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+try:
+    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    ready("busy")
+    raise SystemExit(73)
+
+ready("acquired")
+while os.getppid() == parent:
+    time.sleep(0.1)
+PY
+  INTENT_LOCK_PID=$!
+
+  for attempt in {1..100}; do
+    if [[ -f "${INTENT_LOCK_READY}" ]]; then
+      status="$(<"${INTENT_LOCK_READY}")"
+      rm -f "${INTENT_LOCK_READY}"
+      INTENT_LOCK_READY=""
+      if [[ "${status}" == "acquired" ]]; then
+        return
+      fi
+      wait "${INTENT_LOCK_PID}" 2>/dev/null || true
+      INTENT_LOCK_PID=""
+      fail "another certification operator owns ${INTENT_LOCK}"
+    fi
+    if ! kill -0 "${INTENT_LOCK_PID}" 2>/dev/null; then
+      wait "${INTENT_LOCK_PID}" 2>/dev/null || true
+      INTENT_LOCK_PID=""
+      fail "certification operator lock process exited before acquiring ${INTENT_LOCK}"
+    fi
+    sleep 0.05
   done
 
-  fail "could not recover stale certification operator lock ${INTENT_LOCK}"
+  release_intent_lock
+  fail "timed out acquiring certification operator lock ${INTENT_LOCK}"
 }
 
 release_intent_lock() {
-  [[ -n "${INTENT_LOCK:-}" ]] || return
-  rm -rf "${INTENT_LOCK}"
+  if [[ -n "${INTENT_LOCK_PID:-}" ]]; then
+    kill "${INTENT_LOCK_PID}" 2>/dev/null || true
+    wait "${INTENT_LOCK_PID}" 2>/dev/null || true
+  fi
+  [[ -z "${INTENT_LOCK_READY:-}" ]] || rm -f "${INTENT_LOCK_READY}"
+  INTENT_LOCK_PID=""
+  INTENT_LOCK_READY=""
   INTENT_LOCK=""
 }
 
@@ -1546,7 +1578,9 @@ request_run_once_locked() {
 
 request_run_once() {
   acquire_intent_lock
-  trap release_intent_lock EXIT INT TERM
+  trap release_intent_lock EXIT
+  trap 'release_intent_lock; exit 130' INT
+  trap 'release_intent_lock; exit 143' TERM
   request_run_once_locked
   release_intent_lock
   trap - EXIT INT TERM
